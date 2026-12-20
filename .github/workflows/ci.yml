@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Required files exist
+        run: |
+          missing=0
+          for f in README.md LICENSE .gitignore .gitattributes .env.example; do
+            if [ -f "$f" ]; then
+              echo "OK: $f"
+            else
+              echo "ERROR: required file is missing: $f"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: No real secrets files are tracked
+        run: |
+          tracked=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' || true)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: these env files must not be committed:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "OK: only .env.example is tracked"
+
+      - name: No Windows line endings in tracked text files
+        run: |
+          bad=$(git ls-files --eol | grep 'w/crlf' | grep -v '\.cmd$' | grep -v '\.bat$' || true)
+          if [ -n "$bad" ]; then
+            echo "ERROR: CRLF found in working tree (expected LF):"
+            echo "$bad"
+            exit 1
+          fi
+          echo "OK: line endings are LF"
