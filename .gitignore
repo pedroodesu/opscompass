@@ -1,0 +1,32 @@
+# --- Secrets and local config (never commit real values) ---
+.env
+.env.*
+!.env.example
+
+# --- .NET ---
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+*.log
+
+# --- Node / React (phase 2) ---
+node_modules/
+dist/
+.vite/
+coverage/
+
+# --- Go (phase 3) ---
+/agent/bin/
+*.exe
+*.test
+*.out
+
+# --- IDEs and OS ---
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
