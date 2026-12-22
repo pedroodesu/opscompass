@@ -181,3 +181,16 @@ jobs:
             exit 1
           fi
           echo "OK: login, wrong password, missing token and valid token behave as expected"
+          analyst_audit=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" $base/audit || true)
+          echo "HTTP status from GET /audit (analyst, not allowed): $analyst_audit"
+          curl -s -o auditor-login.json -H "Content-Type: application/json" -d '{"username":"auditor.demo","password":"OpsCompass#Demo1"}' $base/auth/login || true
+          auditor_token=$(python3 -c 'import json; print(json.load(open("auditor-login.json")).get("accessToken", ""))' 2>/dev/null || true)
+          auditor_audit=$(curl -s -o audit.json -w "%{http_code}" -H "Authorization: Bearer $auditor_token" $base/audit || true)
+          echo "HTTP status from GET /audit (auditor): $auditor_audit"
+          if [ "$analyst_audit" != "403" ] || [ "$auditor_audit" != "200" ] || ! grep -q "LOGIN_SUCCEEDED" audit.json; then
+            echo "ERROR: unexpected result in the audit smoke test. Body: $(cat audit.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: audit trail is readable by the auditor only and records the logins"
