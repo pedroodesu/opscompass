@@ -6,37 +6,42 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 2: the API skeleton runs and exposes a health endpoint.
-> Business features (incidents, changes, audit) are coming in the next steps.
+> **Status:** early development. Phase 1, step 3: the API connects to PostgreSQL and applies versioned
+> SQL migrations (roles and users). Business features (incidents, changes, audit) come in the next steps.
 
 ## Stack
 
 | Layer | Technology |
 |-------|------------|
-| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql + Dapper, versioned SQL migrations (planned) |
-| Database | PostgreSQL 18, with critical rules enforced in the database: constraints, triggers, functions (planned) |
+| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql, DbUp (versioned SQL migrations), Dapper (planned) |
+| Database | PostgreSQL 18, with critical rules enforced in the database: constraints, triggers, functions |
 | Web UI (phase 2) | TypeScript + React (Vite) |
 | Inventory agent (phase 3) | Go, single executable feeding the CMDB |
 | Tests | xUnit (unit tests without a database; integration tests against PostgreSQL) |
-| CI | GitHub Actions |
+| CI | GitHub Actions (with a PostgreSQL service container) |
 
 ## Project structure
 
 ```text
 .
-├── .github/workflows/ci.yml        # CI: repository hygiene + API build, tests and smoke test
+├── .github/workflows/ci.yml        # CI: repository hygiene + API build, tests and smoke tests
+├── scripts/
+│   └── setup-local-db.ps1          # Creates the local database/role and stores the secrets (Windows)
 ├── src/
 │   └── OpsCompass.Api/             # ASP.NET Core Web API
+│       ├── Database/
+│       │   ├── Migrations/         # Versioned SQL migrations (embedded in the assembly)
+│       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
+│       │   └── DatabaseHealthCheck.cs
 │       ├── Program.cs
-│       ├── appsettings.json
-│       └── Properties/launchSettings.json
+│       └── appsettings*.json
 ├── tests/
-│   └── OpsCompass.Api.Tests/       # xUnit tests (HTTP level, in memory)
+│   └── OpsCompass.Api.Tests/       # xUnit tests (in-memory HTTP + PostgreSQL integration tests)
 ├── Directory.Build.props           # Shared build settings (net10.0, nullable, warnings as errors)
 ├── Directory.Packages.props        # Exact NuGet package versions in one place
 ├── global.json                     # Pins the .NET SDK
 ├── OpsCompass.slnx                 # Solution
-├── .env.example                    # Template for local configuration (never commit .env)
+├── .env.example                    # Names of the settings (never commit real values)
 ├── .gitattributes                  # Line endings (LF)
 ├── .gitignore
 ├── LICENSE                         # MIT
@@ -47,22 +52,43 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 
 ### Without Docker (recommended on Windows)
 
-Requirements: **.NET SDK 10.0.404 or a later 10.0.4xx patch** ([download](https://dotnet.microsoft.com/download/dotnet/10.0)).
-PostgreSQL is not needed yet; it arrives with the database step.
+Requirements:
 
-```powershell
-git clone https://github.com/pedroodesu/opscompass.git
-cd opscompass
-dotnet run --project src/OpsCompass.Api
-```
+- **.NET SDK 10.0.404 or a later 10.0.4xx patch** ([download](https://dotnet.microsoft.com/download/dotnet/10.0))
+- **PostgreSQL 18** ([download](https://www.postgresql.org/download/windows/)) with the command line tools, and `psql` available in `PATH`
 
-The API listens on `http://localhost:5080`. In another PowerShell window:
+1. Clone the repository:
 
-```powershell
-Invoke-RestMethod http://localhost:5080/health
-```
+   ```powershell
+   git clone https://github.com/pedroodesu/opscompass.git
+   cd opscompass
+   ```
 
-Expected output: `Healthy`.
+2. Create the local database and role. The script asks for the `postgres` password (set during the
+   PostgreSQL installation) and for a new password for the `opscompass` role, both at a hidden prompt.
+   It stores the connection string in .NET user-secrets, outside the repository:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\setup-local-db.ps1
+   ```
+
+3. Run the API. In the Development environment it applies the SQL migrations on startup:
+
+   ```powershell
+   dotnet run --project src/OpsCompass.Api
+   ```
+
+4. In another PowerShell window:
+
+   ```powershell
+   Invoke-RestMethod http://localhost:5080/health
+   ```
+
+   ```powershell
+   Invoke-RestMethod http://localhost:5080/health/ready
+   ```
+
+   Both should print `Healthy`.
 
 ### With Docker
 
@@ -72,7 +98,30 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 
 | Method | Path | Description | Response |
 |--------|------|-------------|----------|
-| GET | `/health` | Liveness check (a database check will be added later) | `200` with body `Healthy` |
+| GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
+| GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
+
+## Database
+
+SQL migrations live in `src/OpsCompass.Api/Database/Migrations` and are applied by DbUp in file name order.
+DbUp records each applied script in the `schemaversions` table, so the same code works on a brand new
+database and on an existing one: only new scripts run, each inside its own transaction.
+
+**Applied migrations are immutable.** A change is always a new file with the next number
+(for example `0002_...sql`), never an edit of an old one.
+
+| Migration | Content |
+|-----------|---------|
+| `0001_create_roles_and_users.sql` | `roles` (seeded with the five roles), `users`, `user_roles` |
+
+Rules enforced by the database itself (not only by the application):
+
+- Usernames are lowercase (`a-z`, `0-9`, `.`, `_`, `-`, 3 to 50 characters) and unique.
+- E-mails are lowercase, well formed and unique.
+- A user role must be one of the five known roles, and a user that still has roles cannot be deleted.
+
+Migrations run on startup only when `Database:MigrateOnStartup` is `true` (set in
+`appsettings.Development.json`). It is `false` by default.
 
 ## Business rules (planned)
 
@@ -86,20 +135,32 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 dotnet test OpsCompass.slnx
 ```
 
-The CI also starts the compiled API and calls `GET /health`, printing the HTTP status code it received.
+Tests that need no database always run. The **PostgreSQL integration tests** run when the environment
+variable `OPSCOMPASS_TEST_CONNECTION` is set (the setup script sets it for you; open a new PowerShell
+window afterwards). Without it they are reported as skipped. Each test creates its own temporary
+database and drops it at the end, so the role must be allowed to create databases.
+
+In CI, a PostgreSQL 18.7 service container provides the database and a guard test fails the build if the
+variable is missing, so the integration tests can never be skipped silently. The CI also starts the compiled
+API twice and prints the HTTP status it received from `GET /health` and from `GET /health/ready`
+(the second run, against the database, also checks that migration `0001` was applied on startup).
 
 ## Troubleshooting
 
-- **`A compatible .NET SDK was not found` / `Requested SDK version: 10.0.404`:** install the .NET SDK 10.0.404 or a later 10.0.4xx patch. `global.json` pins the SDK on purpose, so everyone builds with the same version.
-- **`Address already in use` or an old response after updating:** an old API process is still running in another window. Stop it (Ctrl+C) and run again.
-- **Connection refused on `localhost:5080`:** check that `dotnet run` is still running and that it printed `Now listening on: http://localhost:5080`.
+- **`A compatible .NET SDK was not found` / `Requested SDK version: 10.0.404`:** install the .NET SDK 10.0.404 or a later 10.0.4xx patch. `global.json` pins the SDK on purpose.
+- **`psql` is not recognized:** open a **new** PowerShell window after installing PostgreSQL. If it still fails, add `C:\Program Files\PostgreSQL\18\bin` to your user `PATH`.
+- **`password authentication failed`:** the script asks for two different passwords: the `postgres` one (from the installation) and the new one for the `opscompass` role. Run the script again to replace the role password.
+- **The API stops with `Database:MigrateOnStartup is enabled but the connection string 'Default' is not configured`:** run `scripts/setup-local-db.ps1`, or set `ConnectionStrings__Default`.
+- **`/health/ready` returns `503`:** PostgreSQL is not running or the connection string is wrong. Check the Windows service `postgresql-x64-18` and the API log.
+- **`Address already in use`, or `404`/`405`/`500` after updating:** an old API process is still running in another window. Stop it (Ctrl+C) and run again.
+- **Integration tests are skipped:** `OPSCOMPASS_TEST_CONNECTION` is not visible in the current window. Open a new PowerShell window.
 
 ## Roadmap
 
 - **Phase 1:** API in C# + PostgreSQL: structure, migrations, incidents with SLA, changes with approval, audit, tests, CI
   - [x] Repository structure and minimal CI
   - [x] API skeleton with health endpoint and tests
-  - [ ] Database and migrations
+  - [x] Database and migrations (roles and users)
   - [ ] Authentication (JWT)
   - [ ] Append-only audit trail
   - [ ] Incidents, then SLA
@@ -110,8 +171,10 @@ The CI also starts the compiled API and calls `GET /health`, printing the HTTP s
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust the values when a step needs them. The real `.env` file is ignored by Git
-and must never be committed. CI fails if an env file other than `.env.example` is tracked.
+The API reads the connection string from `ConnectionStrings:Default` (user-secrets locally, the environment
+variable `ConnectionStrings__Default` in CI and containers). `.env.example` lists the names of all settings.
+Real values are never committed: `.env` files are ignored by Git, and CI fails if an env file other than
+`.env.example` is tracked.
 
 ## License
 
