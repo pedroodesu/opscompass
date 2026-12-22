@@ -62,6 +62,8 @@ jobs:
     env:
       # Server-level connection used by the integration tests (each test creates its own temporary database).
       OPSCOMPASS_TEST_CONNECTION: Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=ci-only-password
+      # Signing key for JWTs in tests and smoke tests. It is only for CI and protects nothing.
+      Jwt__SigningKey: ci-only-signing-key-0123456789-abcdefghijklmnop
     services:
       postgres:
         image: postgres:18.7
@@ -162,3 +164,20 @@ jobs:
             exit 1
           fi
           echo "OK: 5 demo users created on startup"
+          base=http://127.0.0.1:5081
+          login_status=$(curl -s -o login.json -w "%{http_code}" -H "Content-Type: application/json" -d '{"username":"analyst.demo","password":"OpsCompass#Demo1"}' $base/auth/login || true)
+          echo "HTTP status from POST /auth/login (demo analyst): $login_status"
+          bad_status=$(curl -s -o /dev/null -w "%{http_code}" -H "Content-Type: application/json" -d '{"username":"analyst.demo","password":"wrong-password"}' $base/auth/login || true)
+          echo "HTTP status from POST /auth/login (wrong password): $bad_status"
+          anon_status=$(curl -s -o /dev/null -w "%{http_code}" $base/auth/me || true)
+          echo "HTTP status from GET /auth/me (no token): $anon_status"
+          token=$(python3 -c 'import json; print(json.load(open("login.json")).get("accessToken", ""))' 2>/dev/null || true)
+          me_status=$(curl -s -o me.json -w "%{http_code}" -H "Authorization: Bearer $token" $base/auth/me || true)
+          echo "HTTP status from GET /auth/me (with token): $me_status"
+          echo "Body: $(cat me.json 2>/dev/null || true)"
+          if [ "$login_status" != "200" ] || [ "$bad_status" != "401" ] || [ "$anon_status" != "401" ] || [ "$me_status" != "200" ]; then
+            echo "ERROR: unexpected HTTP status in the authentication smoke test. API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: login, wrong password, missing token and valid token behave as expected"

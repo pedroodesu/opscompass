@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     1. Creates (or updates) the "opscompass" role and the "opscompass" database.
-    2. Stores the API connection string in .NET user-secrets (outside the repository).
+    2. Stores the API connection string and a random JWT signing key in .NET user-secrets (outside the repository).
     3. Sets the OPSCOMPASS_TEST_CONNECTION user environment variable for the integration tests.
     Passwords are typed at a hidden prompt, never written in a command, and are never saved in the repository.
     It is safe to run again: the role password is simply replaced.
@@ -65,6 +65,13 @@ $testConnection = "Host=$HostName;Port=$Port;Database=postgres;Username=$AppRole
 
 & dotnet user-secrets set "ConnectionStrings:Default" $connection --project $apiProject | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "dotnet user-secrets failed (exit code $LASTEXITCODE)." }
+
+# A random 48-byte key for signing JWTs on this machine only. Running the script again replaces it.
+$keyBytes = New-Object byte[] 48
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
+$jwtKey = [Convert]::ToBase64String($keyBytes)
+& dotnet user-secrets set "Jwt:SigningKey" $jwtKey --project $apiProject | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "dotnet user-secrets failed for the JWT key (exit code $LASTEXITCODE)." }
 
 [Environment]::SetEnvironmentVariable("OPSCOMPASS_TEST_CONNECTION", $testConnection, "User")
 

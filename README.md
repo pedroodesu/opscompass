@@ -6,14 +6,14 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 4: passwords are hashed with Argon2id and the API can create
-> demo users (one per role). Login with JWT is the next step; business features (incidents, changes, audit) follow.
+> **Status:** early development. Phase 1, step 5: users can log in and receive a JWT; the API can tell who is
+> calling and which role they have. Business features (incidents, changes, audit) come next.
 
 ## Stack
 
 | Layer | Technology |
 |-------|------------|
-| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql, DbUp (versioned SQL migrations), Argon2id password hashing, Dapper (planned) |
+| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql, DbUp (versioned SQL migrations), Argon2id password hashing, JWT bearer authentication, Dapper |
 | Database | PostgreSQL 18, with critical rules enforced in the database: constraints, triggers, functions |
 | Web UI (phase 2) | TypeScript + React (Vite) |
 | Inventory agent (phase 3) | Go, single executable feeding the CMDB |
@@ -34,8 +34,13 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
 │       │   ├── DatabaseHealthCheck.cs
 │       │   └── DemoUserSeeder.cs   # Creates one demo user per role (development only)
+│       ├── Auth/
+│       │   ├── AuthEndpoints.cs    # POST /auth/login and GET /auth/me
+│       │   └── UserAuthenticator.cs# Checks username, password and active status
 │       ├── Security/
-│       │   └── PasswordHasher.cs   # Argon2id hashing and verification
+│       │   ├── PasswordHasher.cs   # Argon2id hashing and verification
+│       │   ├── TokenService.cs     # Issues signed JWTs
+│       │   └── JwtOptions.cs       # JWT settings (the signing key is a secret)
 │       ├── Program.cs
 │       └── appsettings*.json
 ├── tests/
@@ -69,7 +74,7 @@ Requirements:
 
 2. Create the local database and role. The script asks for the `postgres` password (set during the
    PostgreSQL installation) and for a new password for the `opscompass` role, both at a hidden prompt.
-   It stores the connection string in .NET user-secrets, outside the repository:
+   It stores the connection string and a random JWT signing key in .NET user-secrets, outside the repository:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\setup-local-db.ps1
@@ -92,6 +97,24 @@ Requirements:
    ```
 
    Both should print `Healthy`.
+
+### Trying the login
+
+With the API running, in another PowerShell window:
+
+```powershell
+$body = @{ username = "analyst.demo"; password = "OpsCompass#Demo1" } | ConvertTo-Json
+```
+
+```powershell
+$login = Invoke-RestMethod -Method Post -Uri http://localhost:5080/auth/login -ContentType "application/json" -Body $body
+```
+
+```powershell
+Invoke-RestMethod -Uri http://localhost:5080/auth/me -Headers @{ Authorization = "Bearer $($login.accessToken)" }
+```
+
+The last command prints the user and the roles taken from the token.
 
 ### Demo users
 
@@ -119,6 +142,8 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 |--------|------|-------------|----------|
 | GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
 | GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
+| POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
+| GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
 
 ## Database
 
@@ -144,6 +169,18 @@ Migrations run on startup only when `Database:MigrateOnStartup` is `true`, and d
 
 Passwords are never stored in clear text: `users.password_hash` holds an Argon2id hash that already contains its
 random salt and parameters (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
+
+## Authentication
+
+- `POST /auth/login` checks the password against the Argon2id hash and issues a JWT signed with HMAC-SHA256.
+  The token carries `sub` (user id), `preferred_username`, `name` and one `role` claim per role.
+- Wrong password, unknown user and inactive user all return the same `401` answer, so the API never reveals which
+  usernames exist. A hash is verified even for unknown users, so the response time does not reveal it either.
+- Tokens expire after `Jwt:ExpiresMinutes` (60 by default). The API accepts only HS256 tokens with the right issuer,
+  audience and signature, and allows 30 seconds of clock skew.
+- The **signing key is a secret**: at least 32 characters, random, different on every machine. It lives in user-secrets
+  (created by `scripts/setup-local-db.ps1`) or in the environment variable `Jwt__SigningKey`, and the API refuses to
+  start without it. It is never committed.
 
 ## Business rules (planned)
 
@@ -174,6 +211,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **`password authentication failed`:** the script asks for two different passwords: the `postgres` one (from the installation) and the new one for the `opscompass` role. Run the script again to replace the role password.
 - **The API stops with `Database:MigrateOnStartup is enabled but the connection string 'Default' is not configured`:** run `scripts/setup-local-db.ps1`, or set `ConnectionStrings__Default`.
 - **The API stops with `Database:SeedDemoUsers must not be enabled in Production`:** demo users are for development only. Unset `Database__SeedDemoUsers` or run with `ASPNETCORE_ENVIRONMENT=Development`.
+- **The API stops with `Jwt:SigningKey must be set and have at least 32 characters`:** run `scripts/setup-local-db.ps1` (it generates the key) or set the environment variable `Jwt__SigningKey`.
+- **`/auth/login` returns `401` for a demo user:** the demo password is `OpsCompass#Demo1`, and demo users only exist if the API ran in Development with a migrated database. Users are never changed once created.
 - **`/health/ready` returns `503`:** PostgreSQL is not running or the connection string is wrong. Check the Windows service `postgresql-x64-18` and the API log.
 - **`Address already in use`, or `404`/`405`/`500` after updating:** an old API process is still running in another window. Stop it (Ctrl+C) and run again.
 - **Integration tests are skipped:** `OPSCOMPASS_TEST_CONNECTION` is not visible in the current window. Open a new PowerShell window.
@@ -185,7 +224,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] API skeleton with health endpoint and tests
   - [x] Database and migrations (roles and users)
   - [x] Password hashing (Argon2id) and demo users
-  - [ ] Authentication (JWT login and role-based authorization)
+  - [x] Authentication (JWT login, `/auth/me`)
+  - [ ] Role-based authorization rules (per endpoint)
   - [ ] Append-only audit trail
   - [ ] Incidents, then SLA
   - [ ] Changes with approval
