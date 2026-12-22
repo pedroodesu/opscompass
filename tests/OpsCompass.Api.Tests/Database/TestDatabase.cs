@@ -42,6 +42,18 @@ public sealed class IntegrationFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A [Theory] that is skipped (with a clear reason) when no test database is configured.</summary>
+public sealed class IntegrationTheoryAttribute : TheoryAttribute
+{
+    public IntegrationTheoryAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(TestDatabase.AdminConnectionString))
+        {
+            Skip = $"Set {TestDatabase.EnvironmentVariable} to run the PostgreSQL integration tests.";
+        }
+    }
+}
+
 /// <summary>A brand new, empty database that is dropped when disposed.</summary>
 public sealed class TempDatabase : IAsyncDisposable
 {

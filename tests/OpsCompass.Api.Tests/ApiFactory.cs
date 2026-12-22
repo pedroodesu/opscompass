@@ -23,7 +23,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         string? connectionString,
         bool migrateOnStartup,
         bool seedDemoUsers = false,
-        string environment = "Testing")
+        string environment = "Testing",
+        string jwtSigningKey = TestJwt.SigningKey)
     {
         _environment = environment;
         _settings = new Dictionary<string, string?>
@@ -31,6 +32,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             ["ConnectionStrings:Default"] = connectionString ?? string.Empty,
             ["Database:MigrateOnStartup"] = migrateOnStartup ? "true" : "false",
             ["Database:SeedDemoUsers"] = seedDemoUsers ? "true" : "false",
+            ["Jwt:SigningKey"] = jwtSigningKey,
         };
     }
 
@@ -39,4 +41,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseEnvironment(_environment);
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(_settings));
     }
+}
+
+/// <summary>JWT settings shared by the tests. This key is only for tests and protects nothing.</summary>
+public static class TestJwt
+{
+    public const string SigningKey = "test-only-signing-key-0123456789-abcdefghijklmnop";
 }
