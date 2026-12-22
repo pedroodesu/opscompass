@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <PackageReference Include="dbup-postgresql" />
+    <PackageReference Include="Isopoh.Cryptography.Argon2" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
 

@@ -129,6 +129,8 @@ jobs:
         env:
           ConnectionStrings__Default: Host=127.0.0.1;Port=5432;Database=opscompass;Username=postgres;Password=ci-only-password
           Database__MigrateOnStartup: "true"
+          Database__SeedDemoUsers: "true"
+          ASPNETCORE_ENVIRONMENT: Development
           ASPNETCORE_URLS: http://127.0.0.1:5081
         run: |
           rm -f ready.body
@@ -154,3 +156,9 @@ jobs:
             exit 1
           fi
           echo "OK: migration 0001 applied on startup"
+          if ! grep -q "Demo users created: 5" api-db.log; then
+            echo "ERROR: the 5 demo users were not created on startup. API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: 5 demo users created on startup"
