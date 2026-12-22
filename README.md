@@ -6,8 +6,8 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 5: users can log in and receive a JWT; the API can tell who is
-> calling and which role they have. Business features (incidents, changes, audit) come next.
+> **Status:** early development. Phase 1, step 6: logins are recorded in an append-only audit trail that only
+> auditors and administrators can read. Business features (incidents, changes) come next.
 
 ## Stack
 
@@ -29,6 +29,9 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │   └── setup-local-db.ps1          # Creates the local database/role and stores the secrets (Windows)
 ├── src/
 │   └── OpsCompass.Api/             # ASP.NET Core Web API
+│       ├── Audit/
+│       │   ├── AuditService.cs     # Writes and reads the audit trail
+│       │   └── AuditEndpoints.cs   # GET /audit (auditors and administrators only)
 │       ├── Database/
 │       │   ├── Migrations/         # Versioned SQL migrations (embedded in the assembly)
 │       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
@@ -142,6 +145,7 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 |--------|------|-------------|----------|
 | GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
 | GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
+| GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
 
@@ -157,6 +161,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | Migration | Content |
 |-----------|---------|
 | `0001_create_roles_and_users.sql` | `roles` (seeded with the five roles), `users`, `user_roles` |
+| `0002_create_audit_log.sql` | `audit_log`, the append-only audit trail, and the triggers that protect it |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -170,12 +175,28 @@ Migrations run on startup only when `Database:MigrateOnStartup` is `true`, and d
 Passwords are never stored in clear text: `users.password_hash` holds an Argon2id hash that already contains its
 random salt and parameters (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
 
+## Audit trail
+
+Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
+**when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
+**why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
+the password wrong or the user inactive) and `USER_CREATED` (demo users, actor `system`).
+
+The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
+the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
+constraints too. If an event cannot be recorded, the action that caused it fails: nothing happens without a trace.
+
+Known limit: the owner of the table (or a superuser) can still drop the triggers. In production the API should
+connect with a role that does not own the table; that hardening is planned.
+
 ## Authentication
 
 - `POST /auth/login` checks the password against the Argon2id hash and issues a JWT signed with HMAC-SHA256.
   The token carries `sub` (user id), `preferred_username`, `name` and one `role` claim per role.
 - Wrong password, unknown user and inactive user all return the same `401` answer, so the API never reveals which
   usernames exist. A hash is verified even for unknown users, so the response time does not reveal it either.
+- Usernames longer than 200 characters, usernames with control characters and passwords longer than 1024
+  characters are rejected with `400` before any database work.
 - Tokens expire after `Jwt:ExpiresMinutes` (60 by default). The API accepts only HS256 tokens with the right issuer,
   audience and signature, and allows 30 seconds of clock skew.
 - The **signing key is a secret**: at least 32 characters, random, different on every machine. It lives in user-secrets
@@ -212,6 +233,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **The API stops with `Database:MigrateOnStartup is enabled but the connection string 'Default' is not configured`:** run `scripts/setup-local-db.ps1`, or set `ConnectionStrings__Default`.
 - **The API stops with `Database:SeedDemoUsers must not be enabled in Production`:** demo users are for development only. Unset `Database__SeedDemoUsers` or run with `ASPNETCORE_ENVIRONMENT=Development`.
 - **The API stops with `Jwt:SigningKey must be set and have at least 32 characters`:** run `scripts/setup-local-db.ps1` (it generates the key) or set the environment variable `Jwt__SigningKey`.
+- **`/audit` returns `403`:** the token is valid, but the user has no `AUDITOR` or `ADMINISTRATOR` role. Log in as `auditor.demo` or `admin.demo`.
+- **An update or delete on `audit_log` fails with `audit_log is append-only`:** that is the protection working. Record a new event instead.
 - **`/auth/login` returns `401` for a demo user:** the demo password is `OpsCompass#Demo1`, and demo users only exist if the API ran in Development with a migrated database. Users are never changed once created.
 - **`/health/ready` returns `503`:** PostgreSQL is not running or the connection string is wrong. Check the Windows service `postgresql-x64-18` and the API log.
 - **`Address already in use`, or `404`/`405`/`500` after updating:** an old API process is still running in another window. Stop it (Ctrl+C) and run again.
@@ -226,7 +249,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Password hashing (Argon2id) and demo users
   - [x] Authentication (JWT login, `/auth/me`)
   - [ ] Role-based authorization rules (per endpoint)
-  - [ ] Append-only audit trail
+  - [x] Append-only audit trail
   - [ ] Incidents, then SLA
   - [ ] Changes with approval
   - [ ] Indicators
