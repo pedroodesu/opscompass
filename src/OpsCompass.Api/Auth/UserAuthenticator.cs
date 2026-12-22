@@ -4,6 +4,17 @@ using OpsCompass.Api.Security;
 
 namespace OpsCompass.Api.Auth;
 
+/// <summary>
+/// The outcome of a login attempt. On failure, FailureReason is one of "unknown_user", "wrong_password" or
+/// "inactive_user". It goes to the audit trail only; the API answers all failures the same way.
+/// </summary>
+public sealed record AuthenticationResult(AuthenticatedUser? User, string? FailureReason)
+{
+    public static AuthenticationResult Success(AuthenticatedUser user) => new(user, null);
+
+    public static AuthenticationResult Failure(string reason) => new(null, reason);
+}
+
 /// <summary>Checks a username and password against the users table.</summary>
 public sealed class UserAuthenticator
 {
@@ -27,8 +38,10 @@ public sealed class UserAuthenticator
         _dummyHash = new Lazy<string>(() => passwordHasher.Hash(Guid.NewGuid().ToString("N")));
     }
 
-    /// <summary>Returns the user when username, password and active status are all right; otherwise null.</summary>
-    public async Task<AuthenticatedUser?> AuthenticateAsync(
+    /// <summary>Normalizes a typed username the same way the database stores it.</summary>
+    public static string NormalizeUsername(string username) => username.Trim().ToLowerInvariant();
+
+    public async Task<AuthenticationResult> AuthenticateAsync(
         string username,
         string password,
         CancellationToken cancellationToken)
@@ -39,28 +52,38 @@ public sealed class UserAuthenticator
             throw new InvalidOperationException("Connection string 'Default' is not configured.");
         }
 
-        // The database only stores lowercase usernames (see migration 0001).
-        var normalizedUsername = username.Trim().ToLowerInvariant();
-
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
 
         var row = await connection.QuerySingleOrDefaultAsync<UserRow>(
-            new CommandDefinition(UserSql, new { username = normalizedUsername }, cancellationToken: cancellationToken));
+            new CommandDefinition(
+                UserSql,
+                new { username = NormalizeUsername(username) },
+                cancellationToken: cancellationToken));
 
         // Always verify one hash, even for unknown users, so the response time does not reveal
         // whether a username exists.
         var passwordMatches = _passwordHasher.Verify(row?.PasswordHash ?? _dummyHash.Value, password);
 
-        if (row is null || !passwordMatches || !row.IsActive)
+        if (row is null)
         {
-            return null;
+            return AuthenticationResult.Failure("unknown_user");
+        }
+
+        if (!passwordMatches)
+        {
+            return AuthenticationResult.Failure("wrong_password");
+        }
+
+        if (!row.IsActive)
+        {
+            return AuthenticationResult.Failure("inactive_user");
         }
 
         var roles = (await connection.QueryAsync<string>(
             new CommandDefinition(RolesSql, new { id = row.Id }, cancellationToken: cancellationToken))).ToList();
 
-        return new AuthenticatedUser(row.Id, row.Username, row.FullName, roles);
+        return AuthenticationResult.Success(new AuthenticatedUser(row.Id, row.Username, row.FullName, roles));
     }
 
     internal sealed class UserRow
