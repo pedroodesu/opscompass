@@ -22,6 +22,7 @@ public class MigrationTests
         var second = DatabaseMigrator.Migrate(database.ConnectionString);
 
         Assert.Contains(first, name => name.EndsWith("0001_create_roles_and_users.sql", StringComparison.Ordinal));
+        Assert.Contains(first, name => name.EndsWith("0002_create_audit_log.sql", StringComparison.Ordinal));
         Assert.Empty(second);
     }
 

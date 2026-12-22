@@ -85,6 +85,48 @@ public class AuthEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Audit_WithoutToken_ReturnsUnauthorized()
+    {
+        await using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+
+        using var response = await client.GetAsync("/audit");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Audit_AsAnAnalyst_ReturnsForbidden()
+    {
+        await using var factory = new ApiFactory();
+        using var client = ClientWithToken(factory, TokenFactory.Create(TokenFactory.Analyst));
+
+        using var response = await client.GetAsync("/audit");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_WithImpossibleValues_ReturnsBadRequestWithoutTouchingTheDatabase()
+    {
+        await using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+        var payloads = new[]
+        {
+            new { username = "bad\u0000name", password = "x" },
+            new { username = new string('a', 201), password = "x" },
+            new { username = "analyst.demo", password = new string('p', 1025) },
+        };
+
+        foreach (var payload in payloads)
+        {
+            using var response = await client.PostAsJsonAsync("/auth/login", payload);
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("too-short")]

@@ -11,6 +11,9 @@ public sealed class SeededApiFixture : IAsyncLifetime
 
     public ApiFactory? Factory { get; private set; }
 
+    public string ConnectionString =>
+        _database?.ConnectionString ?? throw new InvalidOperationException("The test database was not created.");
+
     public Task InitializeAsync()
     {
         return TestDatabase.AdminConnectionString is null ? Task.CompletedTask : StartAsync();
