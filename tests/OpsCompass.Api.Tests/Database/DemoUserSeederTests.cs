@@ -52,6 +52,22 @@ public class DemoUserSeederTests
     }
 
     [IntegrationFact]
+    public async Task Seed_RecordsOneAuditEventPerCreatedUser_AndNothingWhenRunAgain()
+    {
+        await using var database = await TempDatabase.CreateAsync();
+        DatabaseMigrator.Migrate(database.ConnectionString);
+
+        DemoUserSeeder.Seed(database.ConnectionString, _hasher);
+        DemoUserSeeder.Seed(database.ConnectionString, _hasher);
+
+        var events = await TestDatabase.ScalarLongAsync(
+            database.ConnectionString,
+            "SELECT count(*) FROM audit_log WHERE actor_username = 'system' AND action = 'USER_CREATED' " +
+            "AND entity_type = 'user' AND reason = 'demo user seeding'");
+        Assert.Equal(5L, events);
+    }
+
+    [IntegrationFact]
     public async Task Seed_WithoutMigrations_FailsBecauseTheTablesDoNotExist()
     {
         await using var database = await TempDatabase.CreateAsync();

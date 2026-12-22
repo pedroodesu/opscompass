@@ -71,6 +71,17 @@ public static class DemoUserSeeder
                 insertRole.ExecuteNonQuery();
             }
 
+            using (var audit = new NpgsqlCommand(
+                "INSERT INTO audit_log (actor_username, action, entity_type, entity_id, reason) " +
+                "SELECT 'system', 'USER_CREATED', 'user', id::text, 'demo user seeding' " +
+                "FROM users WHERE username = @username",
+                connection,
+                transaction))
+            {
+                audit.Parameters.AddWithValue("username", user.Username);
+                audit.ExecuteNonQuery();
+            }
+
             transaction.Commit();
             created.Add(user.Username);
         }
