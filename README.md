@@ -6,14 +6,14 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 3: the API connects to PostgreSQL and applies versioned
-> SQL migrations (roles and users). Business features (incidents, changes, audit) come in the next steps.
+> **Status:** early development. Phase 1, step 4: passwords are hashed with Argon2id and the API can create
+> demo users (one per role). Login with JWT is the next step; business features (incidents, changes, audit) follow.
 
 ## Stack
 
 | Layer | Technology |
 |-------|------------|
-| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql, DbUp (versioned SQL migrations), Dapper (planned) |
+| API | C# with ASP.NET Core on .NET 10 (LTS), Npgsql, DbUp (versioned SQL migrations), Argon2id password hashing, Dapper (planned) |
 | Database | PostgreSQL 18, with critical rules enforced in the database: constraints, triggers, functions |
 | Web UI (phase 2) | TypeScript + React (Vite) |
 | Inventory agent (phase 3) | Go, single executable feeding the CMDB |
@@ -32,7 +32,10 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       ├── Database/
 │       │   ├── Migrations/         # Versioned SQL migrations (embedded in the assembly)
 │       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
-│       │   └── DatabaseHealthCheck.cs
+│       │   ├── DatabaseHealthCheck.cs
+│       │   └── DemoUserSeeder.cs   # Creates one demo user per role (development only)
+│       ├── Security/
+│       │   └── PasswordHasher.cs   # Argon2id hashing and verification
 │       ├── Program.cs
 │       └── appsettings*.json
 ├── tests/
@@ -72,7 +75,7 @@ Requirements:
    powershell -ExecutionPolicy Bypass -File .\scripts\setup-local-db.ps1
    ```
 
-3. Run the API. In the Development environment it applies the SQL migrations on startup:
+3. Run the API. In the Development environment it applies the SQL migrations and creates the demo users on startup:
 
    ```powershell
    dotnet run --project src/OpsCompass.Api
@@ -89,6 +92,22 @@ Requirements:
    ```
 
    Both should print `Healthy`.
+
+### Demo users
+
+Created automatically in Development, one per role. All of them share the same **public demo password**,
+so these accounts must never hold real data:
+
+| Username | Role |
+|----------|------|
+| `requester.demo` | Requester |
+| `analyst.demo` | Analyst |
+| `approver.demo` | Approver |
+| `auditor.demo` | Auditor |
+| `admin.demo` | Administrator |
+
+Password for all of them: `OpsCompass#Demo1`. Existing users are never changed, so running the API again is safe.
+Creating demo users is refused in the Production environment.
 
 ### With Docker
 
@@ -120,8 +139,11 @@ Rules enforced by the database itself (not only by the application):
 - E-mails are lowercase, well formed and unique.
 - A user role must be one of the five known roles, and a user that still has roles cannot be deleted.
 
-Migrations run on startup only when `Database:MigrateOnStartup` is `true` (set in
-`appsettings.Development.json`). It is `false` by default.
+Migrations run on startup only when `Database:MigrateOnStartup` is `true`, and demo users are created only when
+`Database:SeedDemoUsers` is `true`. Both are set in `appsettings.Development.json` and are `false` by default.
+
+Passwords are never stored in clear text: `users.password_hash` holds an Argon2id hash that already contains its
+random salt and parameters (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
 
 ## Business rules (planned)
 
@@ -135,7 +157,7 @@ Migrations run on startup only when `Database:MigrateOnStartup` is `true` (set i
 dotnet test OpsCompass.slnx
 ```
 
-Tests that need no database always run. The **PostgreSQL integration tests** run when the environment
+Tests that need no database always run (this includes the password hashing tests). The **PostgreSQL integration tests** run when the environment
 variable `OPSCOMPASS_TEST_CONNECTION` is set (the setup script sets it for you; open a new PowerShell
 window afterwards). Without it they are reported as skipped. Each test creates its own temporary
 database and drops it at the end, so the role must be allowed to create databases.
@@ -151,6 +173,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **`psql` is not recognized:** open a **new** PowerShell window after installing PostgreSQL. If it still fails, add `C:\Program Files\PostgreSQL\18\bin` to your user `PATH`.
 - **`password authentication failed`:** the script asks for two different passwords: the `postgres` one (from the installation) and the new one for the `opscompass` role. Run the script again to replace the role password.
 - **The API stops with `Database:MigrateOnStartup is enabled but the connection string 'Default' is not configured`:** run `scripts/setup-local-db.ps1`, or set `ConnectionStrings__Default`.
+- **The API stops with `Database:SeedDemoUsers must not be enabled in Production`:** demo users are for development only. Unset `Database__SeedDemoUsers` or run with `ASPNETCORE_ENVIRONMENT=Development`.
 - **`/health/ready` returns `503`:** PostgreSQL is not running or the connection string is wrong. Check the Windows service `postgresql-x64-18` and the API log.
 - **`Address already in use`, or `404`/`405`/`500` after updating:** an old API process is still running in another window. Stop it (Ctrl+C) and run again.
 - **Integration tests are skipped:** `OPSCOMPASS_TEST_CONNECTION` is not visible in the current window. Open a new PowerShell window.
@@ -161,7 +184,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Repository structure and minimal CI
   - [x] API skeleton with health endpoint and tests
   - [x] Database and migrations (roles and users)
-  - [ ] Authentication (JWT)
+  - [x] Password hashing (Argon2id) and demo users
+  - [ ] Authentication (JWT login and role-based authorization)
   - [ ] Append-only audit trail
   - [ ] Incidents, then SLA
   - [ ] Changes with approval
