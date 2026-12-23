@@ -194,3 +194,16 @@ jobs:
             exit 1
           fi
           echo "OK: audit trail is readable by the auditor only and records the logins"
+          create_status=$(curl -s -o incident.json -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"title":"CI smoke incident","description":"Created by the CI smoke test","impact":"HIGH","urgency":"HIGH"}' $base/incidents || true)
+          echo "HTTP status from POST /incidents: $create_status"
+          list_status=$(curl -s -o incidents.json -w "%{http_code}" -H "Authorization: Bearer $token" "$base/incidents?status=NEW" || true)
+          echo "HTTP status from GET /incidents?status=NEW: $list_status"
+          invalid_status=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"title":"x","description":"","impact":"EXTREME","urgency":"HIGH"}' $base/incidents || true)
+          echo "HTTP status from POST /incidents (invalid body): $invalid_status"
+          if [ "$create_status" != "201" ] || [ "$list_status" != "200" ] || [ "$invalid_status" != "400" ] || ! grep -q '"priority":"P1"' incident.json || ! grep -q "CI smoke incident" incidents.json; then
+            echo "ERROR: unexpected result in the incident smoke test. Body: $(cat incident.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: an incident was created with priority P1 and listed; an invalid body was refused"

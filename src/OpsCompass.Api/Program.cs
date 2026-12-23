@@ -5,6 +5,7 @@ using Microsoft.IdentityModel.Tokens;
 using OpsCompass.Api.Audit;
 using OpsCompass.Api.Auth;
 using OpsCompass.Api.Database;
+using OpsCompass.Api.Incidents;
 using OpsCompass.Api.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -26,6 +27,7 @@ builder.Services.AddOptions<JwtOptions>()
 builder.Services.AddSingleton<ITokenService, JwtTokenService>();
 builder.Services.AddSingleton<UserAuthenticator>();
 builder.Services.AddSingleton<AuditService>();
+builder.Services.AddSingleton<IncidentService>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
@@ -94,6 +96,7 @@ app.UseAuthorization();
 
 app.MapAuthEndpoints();
 app.MapAuditEndpoints();
+app.MapIncidentEndpoints();
 
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using Dapper;
 using Npgsql;
@@ -33,7 +34,19 @@ public sealed class AuditService(IConfiguration configuration)
     public async Task RecordAsync(AuditEvent auditEvent, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        await RecordAsync(connection, null, auditEvent, cancellationToken);
+    }
 
+    /// <summary>
+    /// Records an event inside the caller's transaction, so a change and its audit event are saved together
+    /// or not at all.
+    /// </summary>
+    public async Task RecordAsync(
+        IDbConnection connection,
+        IDbTransaction? transaction,
+        AuditEvent auditEvent,
+        CancellationToken cancellationToken)
+    {
         await connection.ExecuteAsync(new CommandDefinition(
             InsertSql,
             new
@@ -46,6 +59,7 @@ public sealed class AuditService(IConfiguration configuration)
                 Reason = Truncate(auditEvent.Reason, 500),
                 Details = auditEvent.Details is null ? null : JsonSerializer.Serialize(auditEvent.Details),
             },
+            transaction,
             cancellationToken: cancellationToken));
     }
 

@@ -6,8 +6,9 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 6: logins are recorded in an append-only audit trail that only
-> auditors and administrators can read. Business features (incidents, changes) come next.
+> **Status:** early development. Phase 1, step 7: people can open incidents; the priority comes from an
+> impact x urgency matrix and the status follows a state machine, both enforced by the database.
+> Working an incident (assign, resolve, close) and its SLA come in the next steps.
 
 ## Stack
 
@@ -37,6 +38,10 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
 │       │   ├── DatabaseHealthCheck.cs
 │       │   └── DemoUserSeeder.cs   # Creates one demo user per role (development only)
+│       ├── Incidents/
+│       │   ├── IncidentService.cs  # Creates and reads incidents (audit event in the same transaction)
+│       │   ├── IncidentEndpoints.cs# POST /incidents, GET /incidents, GET /incidents/{id}
+│       │   └── IncidentModels.cs   # Request/response types, impact and urgency names
 │       ├── Auth/
 │       │   ├── AuthEndpoints.cs    # POST /auth/login and GET /auth/me
 │       │   └── UserAuthenticator.cs# Checks username, password and active status
@@ -145,6 +150,9 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 |--------|------|-------------|----------|
 | GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
 | GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
+| POST | `/incidents` | Opens an incident. Body: `title` (3 to 200 characters), `description` (up to 5000), `impact` and `urgency` (`HIGH`, `MEDIUM` or `LOW`). The caller becomes the requester | `201` with the incident and a `Location` header; `400` with the invalid fields; `401` without a token |
+| GET | `/incidents` | Lists incidents, newest first. Optional `?status=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status |
+| GET | `/incidents/{id}` | Shows one incident | `200`; `404` if it does not exist **or you may not see it** |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -162,6 +170,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 |-----------|---------|
 | `0001_create_roles_and_users.sql` | `roles` (seeded with the five roles), `users`, `user_roles` |
 | `0002_create_audit_log.sql` | `audit_log`, the append-only audit trail, and the triggers that protect it |
+| `0003_create_incidents.sql` | `incidents`, the priority matrix and the status state machine |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -175,12 +184,54 @@ Migrations run on startup only when `Database:MigrateOnStartup` is `true`, and d
 Passwords are never stored in clear text: `users.password_hash` holds an Argon2id hash that already contains its
 random salt and parameters (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`).
 
+## Incidents
+
+An incident is an unplanned interruption of a service. Opening one needs a title, a description, an **impact**
+(how many people or how much business is affected) and an **urgency** (how fast it must be fixed).
+
+**Priority** is calculated by the database, never typed by the client (a manual value is rejected):
+
+| Impact \ Urgency | HIGH | MEDIUM | LOW |
+|------------------|------|--------|-----|
+| **HIGH** | P1 | P2 | P3 |
+| **MEDIUM** | P2 | P3 | P4 |
+| **LOW** | P3 | P4 | P4 |
+
+**Status** always starts at `NEW` and can only change along these paths (a trigger rejects anything else):
+
+```text
+NEW -> IN_PROGRESS <-> PENDING
+IN_PROGRESS -> RESOLVED -> CLOSED
+RESOLVED -> REOPENED -> IN_PROGRESS
+```
+
+Also enforced by the database: an incident that is not `NEW` has an assignee; `RESOLVED` and `CLOSED` need a
+resolution text; the requester and the creation time never change; a `CLOSED` incident cannot be changed at all.
+The trigger raises the custom error codes `OC001` (closed), `OC002` (invalid status change) and `OC003`
+(immutable field), which later steps map to HTTP `409`.
+
+**Who sees what:** analysts, administrators and auditors see every incident; everyone else sees only the incidents
+they opened. Asking for someone else's incident answers `404`, so the API never confirms that it exists.
+Opening an incident writes an `INCIDENT_CREATED` audit event **in the same transaction**: both are saved or neither.
+
+Not available yet: assigning, changing the status through the API, and the SLA clock (next steps).
+
+```powershell
+$body = @{ title = "Printer on fire"; description = "The 3rd floor printer is smoking"; impact = "HIGH"; urgency = "HIGH" } | ConvertTo-Json
+```
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:5080/incidents -ContentType "application/json" -Body $body -Headers @{ Authorization = "Bearer $($login.accessToken)" }
+```
+
+(`$login` comes from the login example above.)
+
 ## Audit trail
 
 Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
 **when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
 **why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
-the password wrong or the user inactive) and `USER_CREATED` (demo users, actor `system`).
+the password wrong or the user inactive) and `USER_CREATED` (demo users, actor `system`) and `INCIDENT_CREATED`.
 
 The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
 the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
@@ -197,6 +248,8 @@ connect with a role that does not own the table; that hardening is planned.
   usernames exist. A hash is verified even for unknown users, so the response time does not reveal it either.
 - Usernames longer than 200 characters, usernames with control characters and passwords longer than 1024
   characters are rejected with `400` before any database work.
+- Tokens are not revoked: a token stays valid until it expires, even if the user is deactivated meanwhile.
+  Keeping `Jwt:ExpiresMinutes` short limits that window.
 - Tokens expire after `Jwt:ExpiresMinutes` (60 by default). The API accepts only HS256 tokens with the right issuer,
   audience and signature, and allows 30 seconds of clock skew.
 - The **signing key is a secret**: at least 32 characters, random, different on every machine. It lives in user-secrets
@@ -233,6 +286,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **The API stops with `Database:MigrateOnStartup is enabled but the connection string 'Default' is not configured`:** run `scripts/setup-local-db.ps1`, or set `ConnectionStrings__Default`.
 - **The API stops with `Database:SeedDemoUsers must not be enabled in Production`:** demo users are for development only. Unset `Database__SeedDemoUsers` or run with `ASPNETCORE_ENVIRONMENT=Development`.
 - **The API stops with `Jwt:SigningKey must be set and have at least 32 characters`:** run `scripts/setup-local-db.ps1` (it generates the key) or set the environment variable `Jwt__SigningKey`.
+- **`GET /incidents/{id}` returns `404` for an incident that exists:** you are not the requester and have no `ANALYST`, `ADMINISTRATOR` or `AUDITOR` role.
+- **`POST /incidents` returns `400`:** the answer lists the invalid fields. `impact` and `urgency` must be `HIGH`, `MEDIUM` or `LOW`.
 - **`/audit` returns `403`:** the token is valid, but the user has no `AUDITOR` or `ADMINISTRATOR` role. Log in as `auditor.demo` or `admin.demo`.
 - **An update or delete on `audit_log` fails with `audit_log is append-only`:** that is the protection working. Record a new event instead.
 - **`/auth/login` returns `401` for a demo user:** the demo password is `OpsCompass#Demo1`, and demo users only exist if the API ran in Development with a migrated database. Users are never changed once created.
@@ -250,7 +305,9 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Authentication (JWT login, `/auth/me`)
   - [ ] Role-based authorization rules (per endpoint)
   - [x] Append-only audit trail
-  - [ ] Incidents, then SLA
+  - [x] Incidents: opening and reading (priority matrix, status state machine)
+  - [ ] Incidents: assigning and changing status through the API
+  - [ ] Incidents: SLA
   - [ ] Changes with approval
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
