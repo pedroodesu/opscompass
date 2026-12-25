@@ -62,11 +62,68 @@ public class IncidentValidationTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Assign_AndTransitions_WithoutToken_ReturnUnauthorized()
+    {
+        await using var factory = new ApiFactory();
+        using var client = factory.CreateClient();
+
+        using var assign = await client.PostAsJsonAsync("/incidents/1/assign", new { assigneeUsername = "analyst.demo" });
+        using var transition = await client.PostAsJsonAsync("/incidents/1/transitions", new { toStatus = "IN_PROGRESS" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, assign.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, transition.StatusCode);
+    }
+
+    [Fact]
+    public async Task Assign_AsARequester_ReturnsForbiddenBeforeTouchingTheDatabase()
+    {
+        await using var factory = new ApiFactory();
+        using var client = ClientWithToken(factory, TokenFactory.Requester);
+
+        using var response = await client.PostAsJsonAsync("/incidents/1/assign", new { assigneeUsername = "analyst.demo" });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("BOGUS", null, null)]
+    [InlineData(null, null, null)]
+    [InlineData("PENDING", null, null)]
+    [InlineData("PENDING", "   ", null)]
+    [InlineData("REOPENED", null, null)]
+    [InlineData("RESOLVED", null, null)]
+    [InlineData("RESOLVED", null, "   ")]
+    public async Task Transition_WithMissingOrInvalidFields_ReturnsBadRequest(string? toStatus, string? reason, string? resolution)
+    {
+        await using var factory = new ApiFactory();
+        using var client = ClientWithToken(factory);
+
+        using var response = await client.PostAsJsonAsync("/incidents/1/transitions", new { toStatus, reason, resolution });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Assign_WithoutAnAssigneeUsername_ReturnsBadRequest()
+    {
+        await using var factory = new ApiFactory();
+        using var client = ClientWithToken(factory);
+
+        using var response = await client.PostAsJsonAsync("/incidents/1/assign", new { assigneeUsername = "  " });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     private static HttpClient ClientWithToken(ApiFactory factory)
     {
+        return ClientWithToken(factory, TokenFactory.Analyst);
+    }
+
+    private static HttpClient ClientWithToken(ApiFactory factory, OpsCompass.Api.Security.AuthenticatedUser user)
+    {
         var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", TokenFactory.Create(TokenFactory.Analyst));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TokenFactory.Create(user));
         return client;
     }
 }
