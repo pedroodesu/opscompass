@@ -21,6 +21,14 @@ public static class TestDatabase
         await command.ExecuteNonQueryAsync();
     }
 
+    public static async Task<string> ScalarStringAsync(string connectionString, string sql)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToString(await command.ExecuteScalarAsync()) ?? string.Empty;
+    }
+
     public static async Task<long> ScalarLongAsync(string connectionString, string sql)
     {
         await using var connection = new NpgsqlConnection(connectionString);
