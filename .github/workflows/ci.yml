@@ -207,3 +207,18 @@ jobs:
             exit 1
           fi
           echo "OK: an incident was created with priority P1 and listed; an invalid body was refused"
+          incident_id=$(python3 -c 'import json; print(json.load(open("incident.json")).get("id", ""))' 2>/dev/null || true)
+          progress_status=$(curl -s -o progress.json -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"toStatus":"IN_PROGRESS"}' $base/incidents/$incident_id/transitions || true)
+          echo "HTTP status from POST /incidents/$incident_id/transitions (to IN_PROGRESS): $progress_status"
+          conflict_status=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"toStatus":"CLOSED"}' $base/incidents/$incident_id/transitions || true)
+          echo "HTTP status from POST /incidents/$incident_id/transitions (to CLOSED, not allowed): $conflict_status"
+          auditor_change=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $auditor_token" -H "Content-Type: application/json" -d '{"toStatus":"PENDING","reason":"auditors cannot change incidents"}' $base/incidents/$incident_id/transitions || true)
+          echo "HTTP status from POST /incidents/$incident_id/transitions (auditor): $auditor_change"
+          curl -s -o audit.json -H "Authorization: Bearer $auditor_token" "$base/audit?limit=50" || true
+          if [ "$progress_status" != "200" ] || [ "$conflict_status" != "409" ] || [ "$auditor_change" != "403" ] || ! grep -q '"status":"IN_PROGRESS"' progress.json || ! grep -q "INCIDENT_STATUS_CHANGED" audit.json; then
+            echo "ERROR: unexpected result in the incident workflow smoke test. Body: $(cat progress.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: the incident moved to IN_PROGRESS, a forbidden status change got 409, the auditor got 403 and the change was audited"

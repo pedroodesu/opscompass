@@ -9,6 +9,9 @@ public static class TokenFactory
     public static readonly AuthenticatedUser Analyst =
         new(Guid.Parse("11111111-1111-1111-1111-111111111111"), "analyst.demo", "Demo Analyst", ["ANALYST"]);
 
+    public static readonly AuthenticatedUser Requester =
+        new(Guid.Parse("22222222-2222-2222-2222-222222222222"), "requester.demo", "Demo Requester", ["REQUESTER"]);
+
     public static string Create(
         AuthenticatedUser user,
         string signingKey = TestJwt.SigningKey,
