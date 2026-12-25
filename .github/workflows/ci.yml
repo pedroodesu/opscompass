@@ -222,3 +222,17 @@ jobs:
             exit 1
           fi
           echo "OK: the incident moved to IN_PROGRESS, a forbidden status change got 409, the auditor got 403 and the change was audited"
+          sla_status=$(curl -s -o sla.json -w "%{http_code}" -H "Authorization: Bearer $token" $base/incidents/$incident_id || true)
+          echo "HTTP status from GET /incidents/$incident_id (SLA fields): $sla_status"
+          pending_status=$(curl -s -o pending.json -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"toStatus":"PENDING","reason":"Waiting for the user in the smoke test"}' $base/incidents/$incident_id/transitions || true)
+          echo "HTTP status from POST /incidents/$incident_id/transitions (to PENDING): $pending_status"
+          bad_sla=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" "$base/incidents?sla=BOGUS" || true)
+          echo "HTTP status from GET /incidents?sla=BOGUS: $bad_sla"
+          if [ "$sla_status" != "200" ] || [ "$pending_status" != "200" ] || [ "$bad_sla" != "400" ] || ! grep -q '"responseState":"MET"' sla.json || ! grep -q '"resolutionState":"PAUSED"' pending.json; then
+            echo "ERROR: unexpected result in the SLA smoke test. SLA body: $(cat sla.json 2>/dev/null || true)"
+            echo "Pending body: $(cat pending.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: the response SLA was met after the first response and the resolution clock paused while PENDING"
