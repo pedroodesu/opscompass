@@ -45,9 +45,13 @@ public sealed class IncidentService(IConfiguration configuration, AuditService a
         "i.urgency AS Urgency, i.priority AS Priority, i.status AS Status, " +
         "i.requester_id AS RequesterId, rq.username AS RequesterUsername, " +
         "i.assignee_id AS AssigneeId, asg.username AS AssigneeUsername, i.resolution AS Resolution, " +
-        "i.created_at AS CreatedAt, i.updated_at AS UpdatedAt, i.resolved_at AS ResolvedAt, i.closed_at AS ClosedAt " +
+        "i.created_at AS CreatedAt, i.updated_at AS UpdatedAt, i.resolved_at AS ResolvedAt, i.closed_at AS ClosedAt, " +
+        "s.response_target_minutes AS ResponseTargetMinutes, s.response_due_at AS ResponseDueAt, " +
+        "s.response_state AS ResponseState, s.resolution_target_minutes AS ResolutionTargetMinutes, " +
+        "s.resolution_due_at AS ResolutionDueAt, s.resolution_state AS ResolutionState " +
         "FROM incidents i JOIN users rq ON rq.id = i.requester_id " +
-        "LEFT JOIN users asg ON asg.id = i.assignee_id ";
+        "LEFT JOIN users asg ON asg.id = i.assignee_id " +
+        "JOIN incident_sla s ON s.incident_id = i.id ";
 
     private const string VisibilityFilter = "(@SeeAll OR i.requester_id = @UserId)";
 
@@ -105,6 +109,7 @@ public sealed class IncidentService(IConfiguration configuration, AuditService a
     public async Task<IReadOnlyList<IncidentResponse>> ListAsync(
         CurrentUser user,
         string? status,
+        string? sla,
         int limit,
         CancellationToken cancellationToken)
     {
@@ -112,8 +117,9 @@ public sealed class IncidentService(IConfiguration configuration, AuditService a
 
         var rows = await connection.QueryAsync<IncidentRow>(new CommandDefinition(
             SelectSql + "WHERE " + VisibilityFilter + " AND (@Status IS NULL OR i.status = @Status) " +
+            "AND (@Sla IS NULL OR s.response_state = @Sla OR s.resolution_state = @Sla) " +
             "ORDER BY i.id DESC LIMIT @Limit",
-            new { SeeAll = CanSeeAll(user), UserId = user.Id, Status = status, Limit = limit },
+            new { SeeAll = CanSeeAll(user), UserId = user.Id, Status = status, Sla = sla, Limit = limit },
             cancellationToken: cancellationToken));
 
         return rows.Select(ToResponse).ToList();
@@ -279,7 +285,14 @@ public sealed class IncidentService(IConfiguration configuration, AuditService a
             DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc),
             DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc),
             row.ResolvedAt is null ? null : DateTime.SpecifyKind(row.ResolvedAt.Value, DateTimeKind.Utc),
-            row.ClosedAt is null ? null : DateTime.SpecifyKind(row.ClosedAt.Value, DateTimeKind.Utc));
+            row.ClosedAt is null ? null : DateTime.SpecifyKind(row.ClosedAt.Value, DateTimeKind.Utc),
+            new SlaResponse(
+                row.ResponseTargetMinutes,
+                DateTime.SpecifyKind(row.ResponseDueAt, DateTimeKind.Utc),
+                row.ResponseState,
+                row.ResolutionTargetMinutes,
+                DateTime.SpecifyKind(row.ResolutionDueAt, DateTimeKind.Utc),
+                row.ResolutionState));
     }
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
@@ -353,5 +366,17 @@ public sealed class IncidentService(IConfiguration configuration, AuditService a
         public DateTime? ResolvedAt { get; set; }
 
         public DateTime? ClosedAt { get; set; }
+
+        public int ResponseTargetMinutes { get; set; }
+
+        public DateTime ResponseDueAt { get; set; }
+
+        public string ResponseState { get; set; } = string.Empty;
+
+        public int ResolutionTargetMinutes { get; set; }
+
+        public DateTime ResolutionDueAt { get; set; }
+
+        public string ResolutionState { get; set; } = string.Empty;
     }
 }

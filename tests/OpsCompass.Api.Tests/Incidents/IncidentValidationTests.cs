@@ -63,6 +63,17 @@ public class IncidentValidationTests
     }
 
     [Fact]
+    public async Task List_WithAnUnknownSlaState_ReturnsBadRequest()
+    {
+        await using var factory = new ApiFactory();
+        using var client = ClientWithToken(factory);
+
+        using var response = await client.GetAsync("/incidents?sla=BOGUS");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Assign_AndTransitions_WithoutToken_ReturnUnauthorized()
     {
         await using var factory = new ApiFactory();

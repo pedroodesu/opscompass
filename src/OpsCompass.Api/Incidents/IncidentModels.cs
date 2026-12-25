@@ -53,7 +53,20 @@ public sealed record IncidentResponse(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
     DateTime? ResolvedAtUtc,
-    DateTime? ClosedAtUtc);
+    DateTime? ClosedAtUtc,
+    SlaResponse Sla);
+
+/// <summary>
+/// The two SLA clocks of an incident. States: ON_TRACK, AT_RISK (75% or more of the target used), BREACHED,
+/// PAUSED (resolution only, while the incident is PENDING) and MET (the target was reached in time).
+/// </summary>
+public sealed record SlaResponse(
+    int ResponseTargetMinutes,
+    DateTime ResponseDueAtUtc,
+    string ResponseState,
+    int ResolutionTargetMinutes,
+    DateTime ResolutionDueAtUtc,
+    string ResolutionState);
 
 /// <summary>Impact and urgency as people write them (HIGH, MEDIUM, LOW) and as the database stores them (1, 2, 3).</summary>
 public static class IncidentLevels
@@ -77,6 +90,11 @@ public static class IncidentLevels
     };
 
     public static string ToPriorityName(short priority) => "P" + priority;
+}
+
+public static class SlaStates
+{
+    public static readonly IReadOnlyList<string> All = ["ON_TRACK", "AT_RISK", "BREACHED", "PAUSED", "MET"];
 }
 
 public static class IncidentStatuses

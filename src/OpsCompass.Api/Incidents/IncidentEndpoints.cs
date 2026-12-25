@@ -71,6 +71,7 @@ public static class IncidentEndpoints
         IncidentService incidentService,
         CancellationToken cancellationToken,
         string? status = null,
+        string? sla = null,
         int? limit = null)
     {
         if (status is not null && !IncidentStatuses.All.Contains(status))
@@ -81,8 +82,16 @@ public static class IncidentEndpoints
             });
         }
 
+        if (sla is not null && !SlaStates.All.Contains(sla))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["sla"] = [$"The SLA state must be one of: {string.Join(", ", SlaStates.All)}."],
+            });
+        }
+
         var take = Math.Clamp(limit ?? DefaultLimit, 1, MaxLimit);
-        var incidents = await incidentService.ListAsync(CurrentUser.From(principal), status, take, cancellationToken);
+        var incidents = await incidentService.ListAsync(CurrentUser.From(principal), status, sla, take, cancellationToken);
         return Results.Ok(incidents);
     }
 

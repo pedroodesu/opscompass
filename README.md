@@ -6,9 +6,9 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 8: incidents can be opened, assigned and moved through their
-> whole life (in progress, pending, resolved, closed, reopened). The database decides what is legal and every
-> change is audited. The SLA clock comes in the next step.
+> **Status:** early development. Phase 1, step 9: incidents have an SLA. Every incident shows its response and
+> resolution targets and whether each clock is on track, at risk, breached, paused or met. The clocks are kept by
+> the database. Changes with approval (CAB) come next.
 
 ## Stack
 
@@ -151,7 +151,7 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
 | GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
 | POST | `/incidents` | Opens an incident. Body: `title` (3 to 200 characters), `description` (up to 5000), `impact` and `urgency` (`HIGH`, `MEDIUM` or `LOW`). The caller becomes the requester | `201` with the incident and a `Location` header; `400` with the invalid fields; `401` without a token |
-| GET | `/incidents` | Lists incidents, newest first. Optional `?status=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status |
+| GET | `/incidents` | Lists incidents, newest first. Optional `?status=`, `?sla=` (an SLA state, to find incidents `AT_RISK` or `BREACHED`) and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status or SLA state |
 | GET | `/incidents/{id}` | Shows one incident | `200`; `404` if it does not exist **or you may not see it** |
 | POST | `/incidents/{id}/assign` | Assigns the incident. Body: `assigneeUsername` (an active analyst or administrator), optional `reason`. Only analysts and administrators | `200` with the incident; `400` for an invalid assignee; `403`; `404`; `409` if the incident is closed |
 | POST | `/incidents/{id}/transitions` | Moves the incident to another status. Body: `toStatus`, plus `reason` (required for `PENDING` and `REOPENED`) or `resolution` (required for `RESOLVED`) | `200` with the incident; `400` for missing fields; `403`; `404`; `409` if the status machine refuses the change |
@@ -173,6 +173,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0001_create_roles_and_users.sql` | `roles` (seeded with the five roles), `users`, `user_roles` |
 | `0002_create_audit_log.sql` | `audit_log`, the append-only audit trail, and the triggers that protect it |
 | `0003_create_incidents.sql` | `incidents`, the priority matrix and the status state machine |
+| `0004_add_incident_sla.sql` | SLA policies, the clock columns, the state functions and the `incident_sla` view |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -239,7 +240,30 @@ and **nothing is saved or audited**. Every change that succeeds writes `INCIDENT
 | Incident does not exist, or you may not see it | `404` |
 | The incident is closed, or the status change is not legal (`OC001`, `OC002`, `OC003`) | `409` |
 
-Not available yet: the SLA clock (next step).
+### SLA
+
+Every incident has two clocks. The targets come from the table `sla_policies` (calendar time, 24x7):
+
+| Priority | Response target | Resolution target |
+|----------|-----------------|-------------------|
+| P1 | 15 minutes | 4 hours |
+| P2 | 30 minutes | 8 hours |
+| P3 | 4 hours | 24 hours |
+| P4 | 8 hours | 72 hours |
+
+- **Response** runs from creation until the incident leaves `NEW` (the first response). It never pauses.
+- **Resolution** runs from creation until `RESOLVED`. It **stops while the incident is `PENDING`** (waiting for the
+  user) and while it is `RESOLVED`, so a reopened incident does not pay for that time.
+
+Each clock has a state: `ON_TRACK`, `AT_RISK` (75% or more of the target used), `BREACHED`, `PAUSED` (resolution
+only, while `PENDING`; an incident that was already over the target when it paused stays `BREACHED`) and `MET`.
+The API returns them in the `sla` field of every incident (targets, due times and both states), and
+`GET /incidents?sla=BREACHED` lists the incidents with any breached clock.
+
+The clock fields (`first_response_at`, `pending_since`, `paused_seconds`, `resolved_at`, `closed_at`) are maintained
+by the database trigger and cannot be changed by hand (error `OC003`). The states come from pure SQL functions
+that take the current time as a parameter, which makes every boundary testable. Incidents that already existed when
+migration `0004` ran get their first response time from their last known update.
 
 ```powershell
 $body = @{ title = "Printer on fire"; description = "The 3rd floor printer is smoking"; impact = "HIGH"; urgency = "HIGH" } | ConvertTo-Json
@@ -313,6 +337,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **The API stops with `Jwt:SigningKey must be set and have at least 32 characters`:** run `scripts/setup-local-db.ps1` (it generates the key) or set the environment variable `Jwt__SigningKey`.
 - **`GET /incidents/{id}` returns `404` for an incident that exists:** you are not the requester and have no `ANALYST`, `ADMINISTRATOR` or `AUDITOR` role.
 - **`POST /incidents/{id}/transitions` returns `409`:** the status machine refused the change. The answer says which one; follow the paths in the Incidents section.
+- **`GET /incidents?sla=...` returns `400`:** the SLA state must be one of `ON_TRACK`, `AT_RISK`, `BREACHED`, `PAUSED` or `MET`.
 - **`POST /incidents` returns `400`:** the answer lists the invalid fields. `impact` and `urgency` must be `HIGH`, `MEDIUM` or `LOW`.
 - **`/audit` returns `403`:** the token is valid, but the user has no `AUDITOR` or `ADMINISTRATOR` role. Log in as `auditor.demo` or `admin.demo`.
 - **An update or delete on `audit_log` fails with `audit_log is append-only`:** that is the protection working. Record a new event instead.
@@ -333,7 +358,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Append-only audit trail
   - [x] Incidents: opening and reading (priority matrix, status state machine)
   - [x] Incidents: assigning and changing status through the API
-  - [ ] Incidents: SLA
+  - [x] Incidents: SLA (targets by priority, clock that pauses while `PENDING`, at risk and breached)
   - [ ] Changes with approval
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
