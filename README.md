@@ -6,9 +6,9 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 7: people can open incidents; the priority comes from an
-> impact x urgency matrix and the status follows a state machine, both enforced by the database.
-> Working an incident (assign, resolve, close) and its SLA come in the next steps.
+> **Status:** early development. Phase 1, step 8: incidents can be opened, assigned and moved through their
+> whole life (in progress, pending, resolved, closed, reopened). The database decides what is legal and every
+> change is audited. The SLA clock comes in the next step.
 
 ## Stack
 
@@ -153,6 +153,8 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | POST | `/incidents` | Opens an incident. Body: `title` (3 to 200 characters), `description` (up to 5000), `impact` and `urgency` (`HIGH`, `MEDIUM` or `LOW`). The caller becomes the requester | `201` with the incident and a `Location` header; `400` with the invalid fields; `401` without a token |
 | GET | `/incidents` | Lists incidents, newest first. Optional `?status=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status |
 | GET | `/incidents/{id}` | Shows one incident | `200`; `404` if it does not exist **or you may not see it** |
+| POST | `/incidents/{id}/assign` | Assigns the incident. Body: `assigneeUsername` (an active analyst or administrator), optional `reason`. Only analysts and administrators | `200` with the incident; `400` for an invalid assignee; `403`; `404`; `409` if the incident is closed |
+| POST | `/incidents/{id}/transitions` | Moves the incident to another status. Body: `toStatus`, plus `reason` (required for `PENDING` and `REOPENED`) or `resolution` (required for `RESOLVED`) | `200` with the incident; `400` for missing fields; `403`; `404`; `409` if the status machine refuses the change |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -214,7 +216,30 @@ The trigger raises the custom error codes `OC001` (closed), `OC002` (invalid sta
 they opened. Asking for someone else's incident answers `404`, so the API never confirms that it exists.
 Opening an incident writes an `INCIDENT_CREATED` audit event **in the same transaction**: both are saved or neither.
 
-Not available yet: assigning, changing the status through the API, and the SLA clock (next steps).
+### Working on an incident
+
+| Change | Who may ask |
+|--------|-------------|
+| Assign | Analysts and administrators |
+| `IN_PROGRESS`, `PENDING`, `RESOLVED` | Analysts and administrators |
+| `CLOSED`, `REOPENED` | Analysts and administrators, and the requester of that incident |
+
+The analyst who moves a `NEW` incident to `IN_PROGRESS` takes it if nobody was assigned yet. Auditors can read
+everything but change nothing. Someone who cannot see an incident gets `404` for these actions too.
+
+The status machine is the database's. When it refuses a change the API answers **`409 Conflict`** with the reason
+(for example `invalid incident status change: NEW -> RESOLVED`, or `incident 12 is closed and cannot be changed`),
+and **nothing is saved or audited**. Every change that succeeds writes `INCIDENT_ASSIGNED` or
+`INCIDENT_STATUS_CHANGED` (who, from and to, and the reason or resolution) **in the same transaction**.
+
+| Problem | HTTP |
+|---------|------|
+| Missing or invalid field (`toStatus`, `reason`, `resolution`, `assigneeUsername`) | `400` |
+| Not allowed for your role | `403` |
+| Incident does not exist, or you may not see it | `404` |
+| The incident is closed, or the status change is not legal (`OC001`, `OC002`, `OC003`) | `409` |
+
+Not available yet: the SLA clock (next step).
 
 ```powershell
 $body = @{ title = "Printer on fire"; description = "The 3rd floor printer is smoking"; impact = "HIGH"; urgency = "HIGH" } | ConvertTo-Json
@@ -231,7 +256,7 @@ Invoke-RestMethod -Method Post -Uri http://localhost:5080/incidents -ContentType
 Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
 **when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
 **why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
-the password wrong or the user inactive) and `USER_CREATED` (demo users, actor `system`) and `INCIDENT_CREATED`.
+the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED` and `INCIDENT_STATUS_CHANGED`.
 
 The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
 the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
@@ -287,6 +312,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
 - **The API stops with `Database:SeedDemoUsers must not be enabled in Production`:** demo users are for development only. Unset `Database__SeedDemoUsers` or run with `ASPNETCORE_ENVIRONMENT=Development`.
 - **The API stops with `Jwt:SigningKey must be set and have at least 32 characters`:** run `scripts/setup-local-db.ps1` (it generates the key) or set the environment variable `Jwt__SigningKey`.
 - **`GET /incidents/{id}` returns `404` for an incident that exists:** you are not the requester and have no `ANALYST`, `ADMINISTRATOR` or `AUDITOR` role.
+- **`POST /incidents/{id}/transitions` returns `409`:** the status machine refused the change. The answer says which one; follow the paths in the Incidents section.
 - **`POST /incidents` returns `400`:** the answer lists the invalid fields. `impact` and `urgency` must be `HIGH`, `MEDIUM` or `LOW`.
 - **`/audit` returns `403`:** the token is valid, but the user has no `AUDITOR` or `ADMINISTRATOR` role. Log in as `auditor.demo` or `admin.demo`.
 - **An update or delete on `audit_log` fails with `audit_log is append-only`:** that is the protection working. Record a new event instead.
@@ -306,7 +332,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [ ] Role-based authorization rules (per endpoint)
   - [x] Append-only audit trail
   - [x] Incidents: opening and reading (priority matrix, status state machine)
-  - [ ] Incidents: assigning and changing status through the API
+  - [x] Incidents: assigning and changing status through the API
   - [ ] Incidents: SLA
   - [ ] Changes with approval
   - [ ] Indicators
