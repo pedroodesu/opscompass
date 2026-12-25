@@ -7,6 +7,8 @@ public static class IncidentEndpoints
 {
     private const int DefaultLimit = 50;
     private const int MaxLimit = 200;
+    private const int MaxReasonLength = 500;
+    private const int MaxResolutionLength = 5000;
 
     public static IEndpointRouteBuilder MapIncidentEndpoints(this IEndpointRouteBuilder app)
     {
@@ -14,6 +16,8 @@ public static class IncidentEndpoints
         group.MapPost("/", CreateAsync);
         group.MapGet("/", ListAsync);
         group.MapGet("/{id:long}", GetAsync);
+        group.MapPost("/{id:long}/assign", AssignAsync);
+        group.MapPost("/{id:long}/transitions", ChangeStatusAsync);
         return app;
     }
 
@@ -80,6 +84,108 @@ public static class IncidentEndpoints
         var take = Math.Clamp(limit ?? DefaultLimit, 1, MaxLimit);
         var incidents = await incidentService.ListAsync(CurrentUser.From(principal), status, take, cancellationToken);
         return Results.Ok(incidents);
+    }
+
+    private static async Task<IResult> AssignAsync(
+        long id,
+        AssignIncidentRequest request,
+        ClaimsPrincipal principal,
+        IncidentService incidentService,
+        CancellationToken cancellationToken)
+    {
+        var assignee = request.AssigneeUsername?.Trim().ToLowerInvariant();
+        var reason = request.Reason?.Trim();
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrEmpty(assignee))
+        {
+            errors["assigneeUsername"] = ["The assignee username is required."];
+        }
+
+        if (reason is { Length: > MaxReasonLength })
+        {
+            errors["reason"] = [$"The reason can have at most {MaxReasonLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await incidentService.AssignAsync(
+            CurrentUser.From(principal), id, assignee!, string.IsNullOrEmpty(reason) ? null : reason, cancellationToken);
+        return ToHttp(result);
+    }
+
+    private static async Task<IResult> ChangeStatusAsync(
+        long id,
+        ChangeStatusRequest request,
+        ClaimsPrincipal principal,
+        IncidentService incidentService,
+        CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        var toStatus = request.ToStatus?.Trim().ToUpperInvariant();
+        if (toStatus is null || !IncidentStatuses.All.Contains(toStatus))
+        {
+            errors["toStatus"] = [$"The status must be one of: {string.Join(", ", IncidentStatuses.All)}."];
+        }
+
+        var reason = request.Reason?.Trim();
+        var resolution = request.Resolution?.Trim();
+
+        if (toStatus is "PENDING" or "REOPENED" && string.IsNullOrEmpty(reason))
+        {
+            errors["reason"] = [$"A reason is required to move an incident to {toStatus}."];
+        }
+
+        if (reason is { Length: > MaxReasonLength })
+        {
+            errors["reason"] = [$"The reason can have at most {MaxReasonLength} characters."];
+        }
+
+        if (toStatus == "RESOLVED" && string.IsNullOrEmpty(resolution))
+        {
+            errors["resolution"] = ["A resolution text is required to resolve an incident."];
+        }
+
+        if (resolution is { Length: > MaxResolutionLength })
+        {
+            errors["resolution"] = [$"The resolution can have at most {MaxResolutionLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await incidentService.ChangeStatusAsync(
+            CurrentUser.From(principal),
+            id,
+            toStatus!,
+            string.IsNullOrEmpty(reason) ? null : reason,
+            string.IsNullOrEmpty(resolution) ? null : resolution,
+            cancellationToken);
+        return ToHttp(result);
+    }
+
+    private static IResult ToHttp(IncidentActionResult result)
+    {
+        return result.Outcome switch
+        {
+            IncidentActionOutcome.Ok => Results.Ok(result.Incident),
+            IncidentActionOutcome.NotFound => Results.NotFound(),
+            IncidentActionOutcome.Forbidden => Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden, title: "Not allowed.", detail: result.Message),
+            IncidentActionOutcome.Conflict => Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "The incident is not in a state that allows this change.",
+                detail: result.Message),
+            _ => Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                [result.Field ?? "request"] = [result.Message ?? "Invalid request."],
+            }),
+        };
     }
 
     private static async Task<IResult> GetAsync(
