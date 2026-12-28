@@ -6,9 +6,10 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 9: incidents have an SLA. Every incident shows its response and
+> **Status:** early development. Phase 1, step 10: change requests can be opened and read; their status machine and
+> the no self-approval rule are already in the database. Incidents have an SLA. Every incident shows its response and
 > resolution targets and whether each clock is on track, at risk, breached, paused or met. The clocks are kept by
-> the database. Changes with approval (CAB) come next.
+> the database. Risk assessment and CAB approval come next.
 
 ## Stack
 
@@ -38,6 +39,10 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       │   ├── DatabaseMigrator.cs # Applies pending migrations with DbUp
 │       │   ├── DatabaseHealthCheck.cs
 │       │   └── DemoUserSeeder.cs   # Creates one demo user per role (development only)
+│       ├── Changes/
+│       │   ├── ChangeService.cs    # Creates and reads change requests (audited)
+│       │   ├── ChangeEndpoints.cs  # POST /changes, GET /changes, GET /changes/{id}
+│       │   └── ChangeModels.cs     # Request/response types, change types and statuses
 │       ├── Incidents/
 │       │   ├── IncidentService.cs  # Creates and reads incidents (audit event in the same transaction)
 │       │   ├── IncidentEndpoints.cs# POST /incidents, GET /incidents, GET /incidents/{id}
@@ -155,6 +160,9 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | GET | `/incidents/{id}` | Shows one incident | `200`; `404` if it does not exist **or you may not see it** |
 | POST | `/incidents/{id}/assign` | Assigns the incident. Body: `assigneeUsername` (an active analyst or administrator), optional `reason`. Only analysts and administrators | `200` with the incident; `400` for an invalid assignee; `403`; `404`; `409` if the incident is closed |
 | POST | `/incidents/{id}/transitions` | Moves the incident to another status. Body: `toStatus`, plus `reason` (required for `PENDING` and `REOPENED`) or `resolution` (required for `RESOLVED`) | `200` with the incident; `400` for missing fields; `403`; `404`; `409` if the status machine refuses the change |
+| POST | `/changes` | Opens a change request in `DRAFT`. Body: `title` (3 to 200 characters), `description` (1 to 5000), `type` (`STANDARD`, `NORMAL` or `EMERGENCY`). Auditors cannot | `201` with the change; `400`; `401`; `403` |
+| GET | `/changes` | Lists changes, newest first. Optional `?status=`, `?type=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status or type |
+| GET | `/changes/{id}` | Shows one change | `200`; `404` if it does not exist **or you may not see it** |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -174,6 +182,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0002_create_audit_log.sql` | `audit_log`, the append-only audit trail, and the triggers that protect it |
 | `0003_create_incidents.sql` | `incidents`, the priority matrix and the status state machine |
 | `0004_add_incident_sla.sql` | SLA policies, the clock columns, the state functions and the `incident_sla` view |
+| `0005_create_change_requests.sql` | `change_requests`, the change status machine and the no self-approval constraint |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -275,12 +284,35 @@ Invoke-RestMethod -Method Post -Uri http://localhost:5080/incidents -ContentType
 
 (`$login` comes from the login example above.)
 
+## Changes
+
+A change request is a planned modification of a service. It has a type (`STANDARD`, `NORMAL` or `EMERGENCY`),
+starts as `DRAFT` and can only move along these paths (enforced by a trigger):
+
+```text
+DRAFT -> SUBMITTED -> PENDING_APPROVAL -> APPROVED -> SCHEDULED -> IMPLEMENTING -> COMPLETED | FAILED
+PENDING_APPROVAL -> REJECTED
+DRAFT, SUBMITTED, PENDING_APPROVAL, APPROVED, SCHEDULED -> CANCELLED
+```
+
+`REJECTED`, `COMPLETED`, `FAILED` and `CANCELLED` are final. Also enforced by the database:
+
+- **The requester can never approve or reject their own change** (`ck_changes_no_self_approval`).
+- From the decision onwards a change always records who decided and when.
+- Title, description and type are frozen once the change leaves `DRAFT`, so what is approved cannot be rewritten.
+
+**Who sees what:** analysts, approvers, administrators and auditors see every change; others see only their own.
+Creating a change writes `CHANGE_CREATED` to the audit trail **in the same transaction**.
+
+Not available yet: the API cannot move a change to another status. Risk assessment comes in the next step,
+then CAB approval (including who is allowed to approve and how standard changes are pre-approved).
+
 ## Audit trail
 
 Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
 **when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
 **why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
-the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED` and `INCIDENT_STATUS_CHANGED`.
+the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED`, `INCIDENT_STATUS_CHANGED` and `CHANGE_CREATED`.
 
 The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
 the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
@@ -308,7 +340,7 @@ connect with a role that does not own the table; that hardening is planned.
 ## Business rules (planned)
 
 - Incident priority P1 to P4 from an impact x urgency matrix; SLA clock pauses while waiting for the user.
-- A change requester can never approve their own change, enforced by the database.
+- Changes: risk questionnaire with a score, and CAB approval.
 - The audit trail is append-only: UPDATE and DELETE are blocked by a trigger.
 
 ## Tests
@@ -359,7 +391,9 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Incidents: opening and reading (priority matrix, status state machine)
   - [x] Incidents: assigning and changing status through the API
   - [x] Incidents: SLA (targets by priority, clock that pauses while `PENDING`, at risk and breached)
-  - [ ] Changes with approval
+  - [x] Changes: opening and reading (status machine, no self-approval in the database)
+  - [ ] Changes: risk assessment
+  - [ ] Changes: CAB approval
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
 - **Phase 3:** Go agent feeding the CMDB
