@@ -85,9 +85,85 @@ public class ChangeRulesTests
         Assert.Equal("OC002", error.SqlState);
     }
 
+    [IntegrationTheory]
+    [InlineData("", 0, "LOW")]
+    [InlineData("PRODUCTION_IMPACT", 25, "LOW")]
+    [InlineData("PRODUCTION_IMPACT,SENSITIVE_DATA", 35, "MEDIUM")]
+    [InlineData("PRODUCTION_IMPACT,NO_ROLLBACK,SENSITIVE_DATA", 60, "HIGH")]
+    public async Task RiskScore_IsComputedByTheDatabase(string yes, int score, string level)
+    {
+        await using var database = await DraftChangeAsync();
+
+        await AssessAsync(database, Answers(yes.Split(',')));
+
+        Assert.Equal(1L, await TestDatabase.ScalarLongAsync(
+            database.ConnectionString,
+            $"SELECT count(*) FROM change_risk_assessments WHERE score = {score} AND risk_level = '{level}'"));
+    }
+
+    [IntegrationTheory]
+    [InlineData("'{}'")]
+    [InlineData("'[]'")]
+    [InlineData("jsonb_set(ANSWERS, '{DOWNTIME}', '\"yes\"')")]
+    [InlineData("jsonb_set(ANSWERS, '{EXTRA}', 'true')")]
+    public async Task InvalidAnswers_AreRejected(string expression)
+    {
+        await using var database = await DraftChangeAsync();
+        var value = expression.Replace("ANSWERS", $"'{Answers()}'::jsonb", StringComparison.Ordinal);
+
+        var error = await RejectedAsync(database, AssessSql(value));
+
+        Assert.Equal("OC004", error.SqlState);
+    }
+
+    [IntegrationFact]
+    public async Task Change_CannotBeSubmittedWithoutARiskAssessment()
+    {
+        await using var database = await DraftChangeAsync();
+
+        var error = await RejectedAsync(database, "UPDATE change_requests SET status = 'SUBMITTED'");
+
+        Assert.Equal("OC002", error.SqlState);
+    }
+
+    [IntegrationTheory]
+    [InlineData("UPDATE change_risk_assessments SET answers = answers")]
+    [InlineData("DELETE FROM change_risk_assessments")]
+    public async Task Assessment_IsFrozenAfterDraft(string sql)
+    {
+        await using var database = await ChangeInPendingApprovalAsync();
+
+        var error = await RejectedAsync(database, sql);
+
+        Assert.Equal("OC002", error.SqlState);
+    }
+
+    private static string Answers(params string[] yes)
+    {
+        string[] codes = ["PRODUCTION_IMPACT", "DOWNTIME", "NO_ROLLBACK", "NOT_TESTED", "SENSITIVE_DATA", "BUSINESS_HOURS"];
+        return System.Text.Json.JsonSerializer.Serialize(
+            codes.ToDictionary(code => code, code => yes.Contains(code)));
+    }
+
+    private static string AssessSql(string answers) =>
+        "INSERT INTO change_risk_assessments (change_id, answers, assessed_by) " +
+        $"SELECT id, {answers}, requester_id FROM change_requests";
+
+    private static Task AssessAsync(TempDatabase database, string answers) =>
+        ExecuteAsync(database, AssessSql($"'{answers}'"));
+
     private static string User(string username) => $"(SELECT id FROM users WHERE username = '{username}')";
 
     private static async Task<TempDatabase> ChangeInPendingApprovalAsync()
+    {
+        var database = await DraftChangeAsync();
+        await AssessAsync(database, Answers());
+        await ExecuteAsync(database, "UPDATE change_requests SET status = 'SUBMITTED'");
+        await ExecuteAsync(database, "UPDATE change_requests SET status = 'PENDING_APPROVAL'");
+        return database;
+    }
+
+    private static async Task<TempDatabase> DraftChangeAsync()
     {
         var database = await TempDatabase.CreateAsync();
         DatabaseMigrator.Migrate(database.ConnectionString);
@@ -99,8 +175,6 @@ public class ChangeRulesTests
             database,
             "INSERT INTO change_requests (title, description, change_type, requester_id) " +
             $"VALUES ('Upgrade the database', 'Minor version upgrade', 'NORMAL', {User("req.user")})");
-        await ExecuteAsync(database, "UPDATE change_requests SET status = 'SUBMITTED'");
-        await ExecuteAsync(database, "UPDATE change_requests SET status = 'PENDING_APPROVAL'");
         return database;
     }
 
