@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A new commit cancels the old run of a pull request, but never a running build on main.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   repo-hygiene:
@@ -104,7 +105,14 @@ jobs:
         run: dotnet build OpsCompass.slnx -c Release --no-restore
 
       - name: Run tests
-        run: dotnet test OpsCompass.slnx -c Release --no-build --logger "console;verbosity=normal"
+        run: |
+          set -o pipefail
+          if ! dotnet test OpsCompass.slnx -c Release --no-build --logger "console;verbosity=normal" 2>&1 | tee test.log; then
+            # Publish the failing tests as an annotation, readable on the run page without opening the log.
+            details=$(grep -A6 -E '\[FAIL\]|^  Failed ' test.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Failed tests::$details"
+            exit 1
+          fi
 
       - name: Smoke test, start the API and call GET /health
         run: |
@@ -236,3 +244,17 @@ jobs:
             exit 1
           fi
           echo "OK: the response SLA was met after the first response and the resolution clock paused while PENDING"
+          change_status=$(curl -s -o change.json -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"title":"CI smoke change","description":"Created by the CI smoke test","type":"NORMAL"}' $base/changes || true)
+          echo "HTTP status from POST /changes: $change_status"
+          changes_status=$(curl -s -o changes.json -w "%{http_code}" -H "Authorization: Bearer $token" "$base/changes?status=DRAFT" || true)
+          echo "HTTP status from GET /changes?status=DRAFT: $changes_status"
+          auditor_create=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $auditor_token" -H "Content-Type: application/json" -d '{"title":"Not allowed","description":"Auditors only read","type":"NORMAL"}' $base/changes || true)
+          echo "HTTP status from POST /changes (auditor): $auditor_create"
+          curl -s -o audit.json -H "Authorization: Bearer $auditor_token" "$base/audit?limit=50" || true
+          if [ "$change_status" != "201" ] || [ "$changes_status" != "200" ] || [ "$auditor_create" != "403" ] || ! grep -q '"status":"DRAFT"' change.json || ! grep -q "CI smoke change" changes.json || ! grep -q "CHANGE_CREATED" audit.json; then
+            echo "ERROR: unexpected result in the change smoke test. Body: $(cat change.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: a change was created as DRAFT, listed and audited; the auditor got 403"
