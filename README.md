@@ -6,10 +6,11 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 10: change requests can be opened and read; their status machine and
+> **Status:** early development. Phase 1, step 11: changes now have a risk assessment with a score computed by the database.
+> Change requests can be opened and read; their status machine and
 > the no self-approval rule are already in the database. Incidents have an SLA. Every incident shows its response and
 > resolution targets and whether each clock is on track, at risk, breached, paused or met. The clocks are kept by
-> the database. Risk assessment and CAB approval come next.
+> the database. CAB approval comes next.
 
 ## Stack
 
@@ -163,6 +164,8 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | POST | `/changes` | Opens a change request in `DRAFT`. Body: `title` (3 to 200 characters), `description` (1 to 5000), `type` (`STANDARD`, `NORMAL` or `EMERGENCY`). Auditors cannot | `201` with the change; `400`; `401`; `403` |
 | GET | `/changes` | Lists changes, newest first. Optional `?status=`, `?type=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status or type |
 | GET | `/changes/{id}` | Shows one change | `200`; `404` if it does not exist **or you may not see it** |
+| GET | `/changes/risk-questions` | The questionnaire, with the weight of each question | `200`; `401` |
+| PUT | `/changes/{id}/risk` | Saves or replaces the risk answers of a `DRAFT` change. Body: `answers`, an object with every question code set to `true` or `false`. The requester, analysts and administrators | `200` with the change and its `risk`; `400`; `403`; `404`; `409` if it is no longer `DRAFT` |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -183,6 +186,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0003_create_incidents.sql` | `incidents`, the priority matrix and the status state machine |
 | `0004_add_incident_sla.sql` | SLA policies, the clock columns, the state functions and the `incident_sla` view |
 | `0005_create_change_requests.sql` | `change_requests`, the change status machine and the no self-approval constraint |
+| `0006_add_change_risk_assessment.sql` | `risk_questions`, `change_risk_assessments`, the score trigger and the assessment requirement |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -304,15 +308,32 @@ DRAFT, SUBMITTED, PENDING_APPROVAL, APPROVED, SCHEDULED -> CANCELLED
 **Who sees what:** analysts, approvers, administrators and auditors see every change; others see only their own.
 Creating a change writes `CHANGE_CREATED` to the audit trail **in the same transaction**.
 
-Not available yet: the API cannot move a change to another status. Risk assessment comes in the next step,
-then CAB approval (including who is allowed to approve and how standard changes are pre-approved).
+### Risk assessment
+
+Six yes/no questions; "yes" always means more risk. The score is the sum of the weights answered "yes".
+
+| Code | Question | Weight |
+|------|----------|--------|
+| `PRODUCTION_IMPACT` | Does it affect a production service used by many people? | 25 |
+| `DOWNTIME` | Does it require downtime? | 20 |
+| `NO_ROLLBACK` | Is it missing a tested rollback plan? | 25 |
+| `NOT_TESTED` | Was it left untested outside production? | 15 |
+| `SENSITIVE_DATA` | Does it touch sensitive or personal data? | 10 |
+| `BUSINESS_HOURS` | Must it run during business hours? | 5 |
+
+Levels: `LOW` (0 to 29), `MEDIUM` (30 to 59), `HIGH` (60 to 100). The database computes both, refuses
+incomplete answers (`OC004`, HTTP `400`), freezes the assessment once the change leaves `DRAFT`, and does not let a
+change be submitted without one. Each save writes `CHANGE_RISK_ASSESSED` to the audit trail in the same transaction.
+
+Not available yet: the API cannot move a change to another status. CAB approval comes next (including who is allowed to approve and how standard changes are pre-approved).
 
 ## Audit trail
 
 Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
 **when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
 **why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
-the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED`, `INCIDENT_STATUS_CHANGED` and `CHANGE_CREATED`.
+the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED`, `INCIDENT_STATUS_CHANGED`, `CHANGE_CREATED` and
+`CHANGE_RISK_ASSESSED`.
 
 The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
 the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
@@ -340,7 +361,7 @@ connect with a role that does not own the table; that hardening is planned.
 ## Business rules (planned)
 
 - Incident priority P1 to P4 from an impact x urgency matrix; SLA clock pauses while waiting for the user.
-- Changes: risk questionnaire with a score, and CAB approval.
+- Changes: CAB approval.
 - The audit trail is append-only: UPDATE and DELETE are blocked by a trigger.
 
 ## Tests
@@ -392,7 +413,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Incidents: assigning and changing status through the API
   - [x] Incidents: SLA (targets by priority, clock that pauses while `PENDING`, at risk and breached)
   - [x] Changes: opening and reading (status machine, no self-approval in the database)
-  - [ ] Changes: risk assessment
+  - [x] Changes: risk assessment
   - [ ] Changes: CAB approval
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
