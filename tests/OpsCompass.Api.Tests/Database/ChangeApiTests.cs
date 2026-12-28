@@ -11,6 +11,10 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
 
     public sealed record ChangeBody(long Id, string Number, string Type, string Status);
 
+    public sealed record RiskBody(int Score, string Level);
+
+    public sealed record AssessedBody(RiskBody Risk);
+
     [IntegrationFact]
     public async Task Create_StartsAsDraft_AndIsAudited()
     {
@@ -86,6 +90,68 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
+
+    [IntegrationFact]
+    public async Task AssessRisk_ReturnsTheScore_AndIsAudited()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        var change = await CreateAsync(requester);
+
+        using var response = await requester.PutAsJsonAsync($"/changes/{change.Id}/risk", new { answers = Answers() });
+        var assessed = await response.Content.ReadFromJsonAsync<AssessedBody>();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(25, assessed!.Risk.Score);
+        Assert.Equal("LOW", assessed.Risk.Level);
+        Assert.Equal(1L, await TestDatabase.ScalarLongAsync(
+            fixture.ConnectionString,
+            $"SELECT count(*) FROM audit_log WHERE action = 'CHANGE_RISK_ASSESSED' AND entity_id = '{change.Id}'"));
+    }
+
+    [IntegrationTheory]
+    [InlineData("auditor.demo", HttpStatusCode.Forbidden)]
+    [InlineData("approver.demo", HttpStatusCode.Forbidden)]
+    [InlineData("analyst.demo", HttpStatusCode.OK)]
+    public async Task AssessRisk_DependsOnTheRole(string username, HttpStatusCode expected)
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var client = await ClientAsync(username);
+        var change = await CreateAsync(requester);
+
+        using var response = await client.PutAsJsonAsync($"/changes/{change.Id}/risk", new { answers = Answers() });
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
+    [IntegrationFact]
+    public async Task AssessRisk_RejectsIncompleteAnswers_HidesOtherPeoplesChanges_AndRefusesAfterDraft()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var analyst = await ClientAsync("analyst.demo");
+        var own = await CreateAsync(requester);
+        var other = await CreateAsync(analyst);
+
+        using var incomplete = await requester.PutAsJsonAsync(
+            $"/changes/{own.Id}/risk", new { answers = new Dictionary<string, bool> { ["DOWNTIME"] = true } });
+        using var hidden = await requester.PutAsJsonAsync($"/changes/{other.Id}/risk", new { answers = Answers() });
+        await TestDatabase.ExecuteAsync(
+            fixture.ConnectionString, $"UPDATE change_requests SET status = 'CANCELLED' WHERE id = {own.Id}");
+        using var late = await requester.PutAsJsonAsync($"/changes/{own.Id}/risk", new { answers = Answers() });
+
+        Assert.Equal(HttpStatusCode.BadRequest, incomplete.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+    }
+
+    private static Dictionary<string, bool> Answers() => new()
+    {
+        ["PRODUCTION_IMPACT"] = true,
+        ["DOWNTIME"] = false,
+        ["NO_ROLLBACK"] = false,
+        ["NOT_TESTED"] = false,
+        ["SENSITIVE_DATA"] = false,
+        ["BUSINESS_HOURS"] = false,
+    };
 
     private static async Task<ChangeBody> CreateAsync(HttpClient client)
     {

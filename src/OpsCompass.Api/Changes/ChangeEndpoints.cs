@@ -14,8 +14,49 @@ public static class ChangeEndpoints
         group.MapPost("/", CreateAsync);
         group.MapGet("/", ListAsync);
         group.MapGet("/{id:long}", GetAsync);
+        group.MapGet("/risk-questions", ListRiskQuestionsAsync);
+        group.MapPut("/{id:long}/risk", AssessRiskAsync);
         return app;
     }
+
+    private static async Task<IResult> ListRiskQuestionsAsync(
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        return Results.Ok(await changeService.ListRiskQuestionsAsync(cancellationToken));
+    }
+
+    private static async Task<IResult> AssessRiskAsync(
+        long id,
+        AssessRiskRequest request,
+        ClaimsPrincipal principal,
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        if (request.Answers is null)
+        {
+            return InvalidAnswers("The answers are required.");
+        }
+
+        var result = await changeService.AssessRiskAsync(
+            CurrentUser.From(principal), id, request.Answers, cancellationToken);
+
+        return result.Outcome switch
+        {
+            AssessRiskOutcome.Ok => Results.Ok(result.Change),
+            AssessRiskOutcome.NotFound => Results.NotFound(),
+            AssessRiskOutcome.Forbidden => Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden, title: "Not allowed.", detail: result.Message),
+            AssessRiskOutcome.Conflict => Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "The change is not in a state that allows this.",
+                detail: result.Message),
+            _ => InvalidAnswers(result.Message ?? "Invalid answers."),
+        };
+    }
+
+    private static IResult InvalidAnswers(string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]> { ["answers"] = [message] });
 
     private static async Task<IResult> CreateAsync(
         CreateChangeRequest request,
