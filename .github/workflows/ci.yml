@@ -258,3 +258,16 @@ jobs:
             exit 1
           fi
           echo "OK: a change was created as DRAFT, listed and audited; the auditor got 403"
+          change_id=$(python3 -c 'import json; print(json.load(open("change.json")).get("id", ""))' 2>/dev/null || true)
+          answers='{"answers":{"PRODUCTION_IMPACT":true,"DOWNTIME":true,"NO_ROLLBACK":true,"NOT_TESTED":false,"SENSITIVE_DATA":false,"BUSINESS_HOURS":false}}'
+          risk_status=$(curl -s -o risk.json -w "%{http_code}" -X PUT -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d "$answers" $base/changes/$change_id/risk || true)
+          echo "HTTP status from PUT /changes/$change_id/risk: $risk_status"
+          partial_status=$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"answers":{"DOWNTIME":true}}' $base/changes/$change_id/risk || true)
+          echo "HTTP status from PUT /changes/$change_id/risk (incomplete): $partial_status"
+          if [ "$risk_status" != "200" ] || [ "$partial_status" != "400" ] || ! grep -q '"score":70' risk.json || ! grep -q '"level":"HIGH"' risk.json; then
+            echo "ERROR: unexpected result in the risk smoke test. Body: $(cat risk.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: the risk was scored 70 (HIGH) and incomplete answers were refused"
