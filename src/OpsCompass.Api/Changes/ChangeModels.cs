@@ -17,7 +17,26 @@ public sealed record ChangeResponse(
     ChangeUserRef? DecidedBy,
     DateTime? DecidedAtUtc,
     DateTime CreatedAtUtc,
-    DateTime UpdatedAtUtc);
+    DateTime UpdatedAtUtc,
+    RiskResponse? Risk);
+
+/// <summary>Score (0 to 100) and level (LOW, MEDIUM, HIGH), both computed by the database.</summary>
+public sealed record RiskResponse(int Score, string Level, ChangeUserRef AssessedBy, DateTime AssessedAtUtc);
+
+public sealed record RiskQuestion(string Code, string Prompt, int Weight);
+
+public sealed record AssessRiskRequest(Dictionary<string, bool>? Answers);
+
+public enum AssessRiskOutcome
+{
+    Ok,
+    NotFound,
+    Forbidden,
+    Conflict,
+    Invalid,
+}
+
+public sealed record AssessRiskResult(AssessRiskOutcome Outcome, ChangeResponse? Change = null, string? Message = null);
 
 public static class ChangeTypes
 {
