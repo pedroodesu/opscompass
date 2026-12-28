@@ -358,11 +358,15 @@ connect with a role that does not own the table; that hardening is planned.
   (created by `scripts/setup-local-db.ps1`) or in the environment variable `Jwt__SigningKey`, and the API refuses to
   start without it. It is never committed.
 
-## Business rules (planned)
+## Business rules
 
-- Incident priority P1 to P4 from an impact x urgency matrix; SLA clock pauses while waiting for the user.
-- Changes: CAB approval.
-- The audit trail is append-only: UPDATE and DELETE are blocked by a trigger.
+- Incident priority (P1 to P4) comes from an impact x urgency matrix, and the SLA clock pauses in `PENDING`.
+- Incidents and changes can only follow the status paths enforced by the database.
+- A change cannot be submitted without a risk assessment, and its score is computed by the database.
+- Nobody can approve or reject their own change.
+- The audit trail is append-only: `UPDATE`, `DELETE` and `TRUNCATE` are blocked by the database.
+
+Still planned: CAB approval of changes through the API.
 
 ## Tests
 
