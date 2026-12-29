@@ -27,7 +27,9 @@ public sealed record RiskQuestion(string Code, string Prompt, int Weight);
 
 public sealed record AssessRiskRequest(Dictionary<string, bool>? Answers);
 
-public enum AssessRiskOutcome
+public sealed record DecideChangeRequest(string? Decision, string? Comment);
+
+public enum ChangeActionOutcome
 {
     Ok,
     NotFound,
@@ -36,7 +38,7 @@ public enum AssessRiskOutcome
     Invalid,
 }
 
-public sealed record AssessRiskResult(AssessRiskOutcome Outcome, ChangeResponse? Change = null, string? Message = null);
+public sealed record ChangeActionResult(ChangeActionOutcome Outcome, ChangeResponse? Change = null, string? Message = null);
 
 public static class ChangeTypes
 {

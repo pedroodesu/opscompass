@@ -7,6 +7,7 @@ public static class ChangeEndpoints
 {
     private const int DefaultLimit = 50;
     private const int MaxLimit = 200;
+    private const int MaxCommentLength = 500;
 
     public static IEndpointRouteBuilder MapChangeEndpoints(this IEndpointRouteBuilder app)
     {
@@ -16,6 +17,8 @@ public static class ChangeEndpoints
         group.MapGet("/{id:long}", GetAsync);
         group.MapGet("/risk-questions", ListRiskQuestionsAsync);
         group.MapPut("/{id:long}/risk", AssessRiskAsync);
+        group.MapPost("/{id:long}/submit", SubmitAsync);
+        group.MapPost("/{id:long}/decision", DecideAsync);
         return app;
     }
 
@@ -41,17 +44,68 @@ public static class ChangeEndpoints
         var result = await changeService.AssessRiskAsync(
             CurrentUser.From(principal), id, request.Answers, cancellationToken);
 
+        return result.Outcome == ChangeActionOutcome.Invalid
+            ? InvalidAnswers(result.Message ?? "Invalid answers.")
+            : ToHttp(result);
+    }
+
+    private static async Task<IResult> SubmitAsync(
+        long id,
+        ClaimsPrincipal principal,
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        return ToHttp(await changeService.SubmitAsync(CurrentUser.From(principal), id, cancellationToken));
+    }
+
+    private static async Task<IResult> DecideAsync(
+        long id,
+        DecideChangeRequest request,
+        ClaimsPrincipal principal,
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        var decision = request.Decision?.Trim().ToUpperInvariant();
+        var comment = request.Comment?.Trim();
+        var errors = new Dictionary<string, string[]>();
+
+        if (decision is not ("APPROVED" or "REJECTED"))
+        {
+            errors["decision"] = ["The decision must be APPROVED or REJECTED."];
+        }
+
+        if (decision == "REJECTED" && string.IsNullOrEmpty(comment))
+        {
+            errors["comment"] = ["A comment is required to reject a change."];
+        }
+
+        if (comment is { Length: > MaxCommentLength })
+        {
+            errors["comment"] = [$"The comment can have at most {MaxCommentLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await changeService.DecideAsync(
+            CurrentUser.From(principal), id, decision!, string.IsNullOrEmpty(comment) ? null : comment, cancellationToken);
+        return ToHttp(result);
+    }
+
+    private static IResult ToHttp(ChangeActionResult result)
+    {
         return result.Outcome switch
         {
-            AssessRiskOutcome.Ok => Results.Ok(result.Change),
-            AssessRiskOutcome.NotFound => Results.NotFound(),
-            AssessRiskOutcome.Forbidden => Results.Problem(
+            ChangeActionOutcome.Ok => Results.Ok(result.Change),
+            ChangeActionOutcome.NotFound => Results.NotFound(),
+            ChangeActionOutcome.Forbidden => Results.Problem(
                 statusCode: StatusCodes.Status403Forbidden, title: "Not allowed.", detail: result.Message),
-            AssessRiskOutcome.Conflict => Results.Problem(
+            _ => Results.Problem(
                 statusCode: StatusCodes.Status409Conflict,
                 title: "The change is not in a state that allows this.",
                 detail: result.Message),
-            _ => InvalidAnswers(result.Message ?? "Invalid answers."),
         };
     }
 

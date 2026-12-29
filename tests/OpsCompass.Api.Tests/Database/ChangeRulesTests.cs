@@ -138,6 +138,20 @@ public class ChangeRulesTests
         Assert.Equal("OC002", error.SqlState);
     }
 
+    [IntegrationTheory]
+    [InlineData("other.user", "true")]
+    [InlineData("apr.user", "false")]
+    public async Task Decision_ByAnyoneWhoIsNotAnActiveApprover_IsRejected(string username, string active)
+    {
+        await using var database = await ChangeInPendingApprovalAsync();
+        await ExecuteAsync(database, $"UPDATE users SET is_active = {active} WHERE username = '{username}'");
+
+        var error = await RejectedAsync(
+            database, $"UPDATE change_requests SET status = 'APPROVED', decided_by = {User(username)}");
+
+        Assert.Equal("OC005", error.SqlState);
+    }
+
     private static string Answers(params string[] yes)
     {
         string[] codes = ["PRODUCTION_IMPACT", "DOWNTIME", "NO_ROLLBACK", "NOT_TESTED", "SENSITIVE_DATA", "BUSINESS_HOURS"];
@@ -170,7 +184,12 @@ public class ChangeRulesTests
         await ExecuteAsync(
             database,
             "INSERT INTO users (username, email, full_name, password_hash) VALUES " +
-            "('req.user', 'req@example.com', 'Requester', 'x'), ('apr.user', 'apr@example.com', 'Approver', 'x')");
+            "('req.user', 'req@example.com', 'Requester', 'x'), ('apr.user', 'apr@example.com', 'Approver', 'x'), " +
+            "('other.user', 'other@example.com', 'Not an approver', 'x')");
+        await ExecuteAsync(
+            database,
+            "INSERT INTO user_roles (user_id, role_id) SELECT u.id, r.id FROM users u CROSS JOIN roles r " +
+            "WHERE u.username IN ('req.user', 'apr.user') AND r.code = 'APPROVER'");
         await ExecuteAsync(
             database,
             "INSERT INTO change_requests (title, description, change_type, requester_id) " +
