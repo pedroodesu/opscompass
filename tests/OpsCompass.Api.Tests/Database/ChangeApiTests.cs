@@ -143,6 +143,83 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
         Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
     }
 
+    [IntegrationTheory]
+    [InlineData("APPROVED")]
+    [InlineData("REJECTED")]
+    public async Task Approver_DecidesASubmittedChange_AndItIsAudited(string decision)
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var approver = await ClientAsync("approver.demo");
+        var change = await SubmittedAsync(requester);
+
+        using var response = await DecideAsync(approver, change.Id, decision);
+        var decided = await response.Content.ReadFromJsonAsync<ChangeBody>();
+        using var again = await DecideAsync(approver, change.Id, decision);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(decision, decided!.Status);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        Assert.Equal(1L, await TestDatabase.ScalarLongAsync(
+            fixture.ConnectionString,
+            $"SELECT count(*) FROM audit_log WHERE action = 'CHANGE_{decision}' AND entity_id = '{change.Id}'"));
+    }
+
+    [IntegrationFact]
+    public async Task Approver_CannotDecideOnTheirOwnChange()
+    {
+        using var approver = await ClientAsync("approver.demo");
+        var change = await SubmittedAsync(approver);
+
+        using var response = await DecideAsync(approver, change.Id, "APPROVED");
+        var after = await approver.GetFromJsonAsync<ChangeBody>($"/changes/{change.Id}");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("PENDING_APPROVAL", after!.Status);
+    }
+
+    [IntegrationTheory]
+    [InlineData("requester.demo")]
+    [InlineData("analyst.demo")]
+    [InlineData("auditor.demo")]
+    [InlineData("admin.demo")]
+    public async Task Decide_WithoutTheApproverRole_ReturnsForbidden(string username)
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var client = await ClientAsync(username);
+        var change = await SubmittedAsync(requester);
+
+        using var response = await DecideAsync(client, change.Id, "APPROVED");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [IntegrationFact]
+    public async Task Submit_WithoutRisk_ReturnsConflict_AndRejectWithoutComment_ReturnsBadRequest()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var approver = await ClientAsync("approver.demo");
+        var draft = await CreateAsync(requester);
+
+        using var submit = await requester.PostAsync($"/changes/{draft.Id}/submit", null);
+        using var reject = await approver.PostAsJsonAsync($"/changes/{draft.Id}/decision", new { decision = "REJECTED" });
+
+        Assert.Equal(HttpStatusCode.Conflict, submit.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, reject.StatusCode);
+    }
+
+    private static Task<HttpResponseMessage> DecideAsync(HttpClient client, long id, string decision) =>
+        client.PostAsJsonAsync($"/changes/{id}/decision", new { decision, comment = "Reviewed by the CAB" });
+
+    private static async Task<ChangeBody> SubmittedAsync(HttpClient client)
+    {
+        var change = await CreateAsync(client);
+        using var risk = await client.PutAsJsonAsync($"/changes/{change.Id}/risk", new { answers = Answers() });
+        risk.EnsureSuccessStatusCode();
+        using var submit = await client.PostAsync($"/changes/{change.Id}/submit", null);
+        Assert.Equal(HttpStatusCode.OK, submit.StatusCode);
+        return change;
+    }
+
     private static Dictionary<string, bool> Answers() => new()
     {
         ["PRODUCTION_IMPACT"] = true,
