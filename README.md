@@ -6,11 +6,9 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 11: changes now have a risk assessment with a score computed by the database.
-> Change requests can be opened and read; their status machine and
-> the no self-approval rule are already in the database. Incidents have an SLA. Every incident shows its response and
-> resolution targets and whether each clock is on track, at risk, breached, paused or met. The clocks are kept by
-> the database. CAB approval comes next.
+> **Status:** early development. Phase 1, step 12. Incidents have an SLA kept by the database. Changes can be
+> opened, risk assessed, submitted and approved or rejected by the CAB, and nobody can decide on their own change.
+> Scheduling and implementation of changes come next.
 
 ## Stack
 
@@ -166,6 +164,8 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | GET | `/changes/{id}` | Shows one change | `200`; `404` if it does not exist **or you may not see it** |
 | GET | `/changes/risk-questions` | The questionnaire, with the weight of each question | `200`; `401` |
 | PUT | `/changes/{id}/risk` | Saves or replaces the risk answers of a `DRAFT` change. Body: `answers`, an object with every question code set to `true` or `false`. The requester, analysts and administrators | `200` with the change and its `risk`; `400`; `403`; `404`; `409` if it is no longer `DRAFT` |
+| POST | `/changes/{id}/submit` | Sends a `DRAFT` change to the CAB. The requester, analysts and administrators | `200`; `403`; `404`; `409` if it is not `DRAFT` or has no risk assessment |
+| POST | `/changes/{id}/decision` | Body: `decision` (`APPROVED` or `REJECTED`), `comment` (required to reject). Only approvers, never on their own change | `200`; `400`; `403`; `404`; `409` if it is not `PENDING_APPROVAL` |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -187,6 +187,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0004_add_incident_sla.sql` | SLA policies, the clock columns, the state functions and the `incident_sla` view |
 | `0005_create_change_requests.sql` | `change_requests`, the change status machine and the no self-approval constraint |
 | `0006_add_change_risk_assessment.sql` | `risk_questions`, `change_risk_assessments`, the score trigger and the assessment requirement |
+| `0007_require_cab_approver.sql` | Only an active approver can approve or reject |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -325,7 +326,15 @@ Levels: `LOW` (0 to 29), `MEDIUM` (30 to 59), `HIGH` (60 to 100). The database c
 incomplete answers (`OC004`, HTTP `400`), freezes the assessment once the change leaves `DRAFT`, and does not let a
 change be submitted without one. Each save writes `CHANGE_RISK_ASSESSED` to the audit trail in the same transaction.
 
-Not available yet: the API cannot move a change to another status. CAB approval comes next (including who is allowed to approve and how standard changes are pre-approved).
+### CAB approval
+
+`submit` moves a change from `DRAFT` to `PENDING_APPROVAL`; one member of the Change Advisory Board (role
+`APPROVER`) then approves or rejects it. The database enforces both rules: the decider must be an active approver
+(`OC005`) and can never be the requester, even if the requester is an approver (`ck_changes_no_self_approval`).
+`CHANGE_SUBMITTED`, `CHANGE_APPROVED` and `CHANGE_REJECTED` are audited in the same transaction.
+
+Current limits: one approval is enough for any risk level, standard changes follow the same path as the others,
+and scheduling, implementation and cancellation are not in the API yet.
 
 ## Audit trail
 
@@ -363,10 +372,10 @@ connect with a role that does not own the table; that hardening is planned.
 - Incident priority (P1 to P4) comes from an impact x urgency matrix, and the SLA clock pauses in `PENDING`.
 - Incidents and changes can only follow the status paths enforced by the database.
 - A change cannot be submitted without a risk assessment, and its score is computed by the database.
-- Nobody can approve or reject their own change.
+- Only an active approver can decide on a change, and never on their own.
 - The audit trail is append-only: `UPDATE`, `DELETE` and `TRUNCATE` are blocked by the database.
 
-Still planned: CAB approval of changes through the API.
+Still planned: scheduling and implementation of changes.
 
 ## Tests
 
@@ -418,7 +427,8 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Incidents: SLA (targets by priority, clock that pauses while `PENDING`, at risk and breached)
   - [x] Changes: opening and reading (status machine, no self-approval in the database)
   - [x] Changes: risk assessment
-  - [ ] Changes: CAB approval
+  - [x] Changes: CAB approval
+  - [ ] Changes: scheduling and implementation
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
 - **Phase 3:** Go agent feeding the CMDB
