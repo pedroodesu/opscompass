@@ -119,7 +119,7 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
     }
 
     /// <summary>Saves or replaces the risk answers of a DRAFT change. The database computes the score.</summary>
-    public async Task<AssessRiskResult> AssessRiskAsync(
+    public async Task<ChangeActionResult> AssessRiskAsync(
         CurrentUser user,
         long id,
         IReadOnlyDictionary<string, bool> answers,
@@ -136,13 +136,13 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
 
         if (requesterId is null || !(user.IsInAnyRole(SeeAllRoles) || requesterId == user.Id))
         {
-            return new AssessRiskResult(AssessRiskOutcome.NotFound);
+            return new ChangeActionResult(ChangeActionOutcome.NotFound);
         }
 
         // Auditors are read-only, even for a change they can see.
         if (!CanRequest(user) || !(user.IsInAnyRole(AssessRoles) || requesterId == user.Id))
         {
-            return new AssessRiskResult(AssessRiskOutcome.Forbidden, Message: "You cannot assess the risk of this change.");
+            return new ChangeActionResult(ChangeActionOutcome.Forbidden, Message: "You cannot assess the risk of this change.");
         }
 
         RiskRow risk;
@@ -156,11 +156,11 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         }
         catch (PostgresException exception) when (exception.SqlState == "OC004")
         {
-            return new AssessRiskResult(AssessRiskOutcome.Invalid, Message: exception.MessageText);
+            return new ChangeActionResult(ChangeActionOutcome.Invalid, Message: exception.MessageText);
         }
         catch (PostgresException exception) when (exception.SqlState == "OC002")
         {
-            return new AssessRiskResult(AssessRiskOutcome.Conflict, Message: exception.MessageText);
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: exception.MessageText);
         }
 
         await auditService.RecordAsync(
@@ -179,7 +179,135 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
 
         var change = await GetAsync(user, id, cancellationToken)
             ?? throw new InvalidOperationException("The change that was just assessed could not be read back.");
-        return new AssessRiskResult(AssessRiskOutcome.Ok, change);
+        return new ChangeActionResult(ChangeActionOutcome.Ok, change);
+    }
+
+    /// <summary>Sends a DRAFT change to the CAB. The database refuses it without a risk assessment.</summary>
+    public async Task<ChangeActionResult> SubmitAsync(CurrentUser user, long id, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var current = await LockAsync(connection, transaction, id, cancellationToken);
+        if (current is null || !(user.IsInAnyRole(SeeAllRoles) || current.RequesterId == user.Id))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.NotFound);
+        }
+
+        if (!CanRequest(user) || !(user.IsInAnyRole(AssessRoles) || current.RequesterId == user.Id))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Forbidden, Message: "You cannot submit this change.");
+        }
+
+        if (current.Status != "DRAFT")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: "Only a DRAFT change can be submitted.");
+        }
+
+        try
+        {
+            foreach (var status in new[] { "SUBMITTED", "PENDING_APPROVAL" })
+            {
+                await connection.ExecuteAsync(new CommandDefinition(
+                    "UPDATE change_requests SET status = @Status WHERE id = @Id",
+                    new { Status = status, Id = id },
+                    transaction,
+                    cancellationToken: cancellationToken));
+            }
+        }
+        catch (PostgresException exception) when (exception.SqlState == "OC002")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: exception.MessageText);
+        }
+
+        await auditService.RecordAsync(
+            connection,
+            transaction,
+            new AuditEvent(user.Username, user.Id, "CHANGE_SUBMITTED", "change", id.ToString()),
+            cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+        return await ReadBackAsync(user, id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Approves or rejects a change. Who may decide is enforced by the database: only an approver,
+    /// and never the requester.
+    /// </summary>
+    public async Task<ChangeActionResult> DecideAsync(
+        CurrentUser user,
+        long id,
+        string decision,
+        string? comment,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var current = await LockAsync(connection, transaction, id, cancellationToken);
+        if (current is null || !(user.IsInAnyRole(SeeAllRoles) || current.RequesterId == user.Id))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.NotFound);
+        }
+
+        if (current.Status != "PENDING_APPROVAL")
+        {
+            return new ChangeActionResult(
+                ChangeActionOutcome.Conflict, Message: "Only a change in PENDING_APPROVAL can be decided.");
+        }
+
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE change_requests SET status = @Decision, decided_by = @UserId WHERE id = @Id",
+                new { Decision = decision, UserId = user.Id, Id = id },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+        catch (PostgresException exception) when (exception.SqlState == "OC005")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Forbidden, Message: exception.MessageText);
+        }
+        catch (PostgresException exception) when (exception.ConstraintName == "ck_changes_no_self_approval")
+        {
+            return new ChangeActionResult(
+                ChangeActionOutcome.Forbidden, Message: "You cannot decide on your own change.");
+        }
+
+        await auditService.RecordAsync(
+            connection,
+            transaction,
+            new AuditEvent(
+                user.Username,
+                user.Id,
+                decision == "APPROVED" ? "CHANGE_APPROVED" : "CHANGE_REJECTED",
+                "change",
+                id.ToString(),
+                comment),
+            cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+        return await ReadBackAsync(user, id, cancellationToken);
+    }
+
+    private static Task<LockedChange?> LockAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long id,
+        CancellationToken cancellationToken)
+    {
+        return connection.QuerySingleOrDefaultAsync<LockedChange>(new CommandDefinition(
+            "SELECT status AS Status, requester_id AS RequesterId FROM change_requests WHERE id = @Id FOR UPDATE",
+            new { Id = id },
+            transaction,
+            cancellationToken: cancellationToken));
+    }
+
+    private async Task<ChangeActionResult> ReadBackAsync(CurrentUser user, long id, CancellationToken cancellationToken)
+    {
+        var change = await GetAsync(user, id, cancellationToken)
+            ?? throw new InvalidOperationException("The change that was just updated could not be read back.");
+        return new ChangeActionResult(ChangeActionOutcome.Ok, change);
     }
 
     private static ChangeResponse ToResponse(ChangeRow row)
@@ -216,6 +344,13 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         return connection;
+    }
+
+    internal sealed class LockedChange
+    {
+        public string Status { get; set; } = string.Empty;
+
+        public Guid RequesterId { get; set; }
     }
 
     internal sealed class QuestionRow
