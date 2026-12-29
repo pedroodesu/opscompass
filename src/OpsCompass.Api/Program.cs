@@ -63,6 +63,10 @@ builder.Services.AddHealthChecks()
 
 var app = builder.Build();
 
+// Fail fast on a bad JWT configuration, before the host starts. When the host itself failed to start,
+// the test server sometimes reported ObjectDisposedException instead of the configuration error.
+_ = app.Services.GetRequiredService<IOptions<JwtOptions>>().Value;
+
 var migrateOnStartup = app.Configuration.GetValue<bool>("Database:MigrateOnStartup");
 var seedDemoUsers = app.Configuration.GetValue<bool>("Database:SeedDemoUsers");
 
