@@ -6,9 +6,8 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 12. Incidents have an SLA kept by the database. Changes can be
-> opened, risk assessed, submitted and approved or rejected by the CAB, and nobody can decide on their own change.
-> Scheduling and implementation of changes come next.
+> **Status:** early development. Phase 1, step 13. Incidents have an SLA kept by the database. Changes go from
+> draft to implementation: risk assessment, CAB approval (never by the requester), scheduling and closing.
 
 ## Stack
 
@@ -166,6 +165,8 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | PUT | `/changes/{id}/risk` | Saves or replaces the risk answers of a `DRAFT` change. Body: `answers`, an object with every question code set to `true` or `false`. The requester, analysts and administrators | `200` with the change and its `risk`; `400`; `403`; `404`; `409` if it is no longer `DRAFT` |
 | POST | `/changes/{id}/submit` | Sends a `DRAFT` change to the CAB. The requester, analysts and administrators | `200`; `403`; `404`; `409` if it is not `DRAFT` or has no risk assessment |
 | POST | `/changes/{id}/decision` | Body: `decision` (`APPROVED` or `REJECTED`), `comment` (required to reject). Only approvers, never on their own change | `200`; `400`; `403`; `404`; `409` if it is not `PENDING_APPROVAL` |
+| POST | `/changes/{id}/schedule` | Body: `start` and `end` (ISO 8601 with offset), start in the future. Analysts and administrators | `200`; `400`; `403`; `404`; `409` if it is not `APPROVED` |
+| POST | `/changes/{id}/transitions` | Body: `status` (`IMPLEMENTING`, `COMPLETED`, `FAILED` or `CANCELLED`), `comment` (required to fail or cancel). Analysts and administrators; the requester may cancel | `200`; `400`; `403`; `404`; `409` if the status path is not allowed |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -188,6 +189,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0005_create_change_requests.sql` | `change_requests`, the change status machine and the no self-approval constraint |
 | `0006_add_change_risk_assessment.sql` | `risk_questions`, `change_risk_assessments`, the score trigger and the assessment requirement |
 | `0007_require_cab_approver.sql` | Only an active approver can approve or reject |
+| `0008_add_change_schedule.sql` | Planned window and implementation times |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -334,7 +336,14 @@ change be submitted without one. Each save writes `CHANGE_RISK_ASSESSED` to the 
 `CHANGE_SUBMITTED`, `CHANGE_APPROVED` and `CHANGE_REJECTED` are audited in the same transaction.
 
 Current limits: one approval is enough for any risk level, standard changes follow the same path as the others,
-and scheduling, implementation and cancellation are not in the API yet.
+and there is no check for overlapping windows.
+
+### Scheduling and implementation
+
+An `APPROVED` change gets a planned window (`SCHEDULED`), is started (`IMPLEMENTING`) and ends as `COMPLETED` or
+`FAILED`. The database requires the window, refuses a start in the past (`OC006`) and sets `started_at` and
+`finished_at` itself. It does not require the implementation to start inside the window. Scheduling writes
+`CHANGE_SCHEDULED`; the other steps write `CHANGE_STATUS_CHANGED` with the comment as the reason.
 
 ## Audit trail
 
@@ -342,7 +351,8 @@ Every event answers four questions: **who** (`actor_username`, plus `actor_id` w
 **when** (`occurred_at`, filled in by the database), **what** (`action`, `entity_type`, `entity_id`, `details`) and
 **why** (`reason`). Today the API records `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (the reason says if the user was unknown,
 the password wrong or the user inactive), `USER_CREATED` (demo users, actor `system`), `INCIDENT_CREATED`, `INCIDENT_ASSIGNED`, `INCIDENT_STATUS_CHANGED`, `CHANGE_CREATED` and
-`CHANGE_RISK_ASSESSED`.
+`CHANGE_RISK_ASSESSED`, `CHANGE_SUBMITTED`, `CHANGE_APPROVED`, `CHANGE_REJECTED`, `CHANGE_SCHEDULED` and
+`CHANGE_STATUS_CHANGED`.
 
 The table is **append-only, enforced by the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` with
 the error `audit_log is append-only`. The `action` format, the actor name length and the entity pair are checked by
@@ -375,7 +385,7 @@ connect with a role that does not own the table; that hardening is planned.
 - Only an active approver can decide on a change, and never on their own.
 - The audit trail is append-only: `UPDATE`, `DELETE` and `TRUNCATE` are blocked by the database.
 
-Still planned: scheduling and implementation of changes.
+- A scheduled change has a planned window, and its implementation times are set by the database.
 
 ## Tests
 
@@ -428,7 +438,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Changes: opening and reading (status machine, no self-approval in the database)
   - [x] Changes: risk assessment
   - [x] Changes: CAB approval
-  - [ ] Changes: scheduling and implementation
+  - [x] Changes: scheduling and implementation
   - [ ] Indicators
 - **Phase 2:** React web interface on top of the API
 - **Phase 3:** Go agent feeding the CMDB
