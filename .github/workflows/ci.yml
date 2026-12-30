@@ -286,3 +286,17 @@ jobs:
             exit 1
           fi
           echo "OK: the change was submitted, the requester could not approve it and the approver did"
+          window=$(printf '{"start":"%s","end":"%s"}' "$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u -d '+2 days' +%Y-%m-%dT%H:%M:%SZ)")
+          schedule_status=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d "$window" $base/changes/$change_id/schedule || true)
+          echo "HTTP status from POST /changes/$change_id/schedule: $schedule_status"
+          for next in IMPLEMENTING COMPLETED; do
+            next_status=$(curl -s -o done.json -w "%{http_code}" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d "{\"status\":\"$next\"}" $base/changes/$change_id/transitions || true)
+            echo "HTTP status from POST /changes/$change_id/transitions ($next): $next_status"
+          done
+          if [ "$schedule_status" != "200" ] || [ "$next_status" != "200" ] || ! grep -q '"status":"COMPLETED"' done.json; then
+            echo "ERROR: unexpected result in the implementation smoke test. Body: $(cat done.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: the approved change was scheduled, implemented and completed"
