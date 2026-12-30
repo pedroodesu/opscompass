@@ -22,6 +22,9 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
     /// <summary>Besides the requester, these roles may assess the risk of a change.</summary>
     private static readonly string[] AssessRoles = ["ANALYST", "ADMINISTRATOR"];
 
+    /// <summary>Roles that schedule and implement changes.</summary>
+    private static readonly string[] ImplementRoles = ["ANALYST", "ADMINISTRATOR"];
+
     private const string QuestionsSql =
         "SELECT code AS Code, prompt AS Prompt, weight AS Weight FROM risk_questions ORDER BY position";
 
@@ -36,7 +39,8 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         "c.status AS Status, c.requester_id AS RequesterId, rq.username AS RequesterUsername, " +
         "c.decided_by AS DecidedById, d.username AS DecidedByUsername, c.decided_at AS DecidedAt, " +
         "c.created_at AS CreatedAt, c.updated_at AS UpdatedAt, ra.score AS RiskScore, ra.risk_level AS RiskLevel, " +
-        "ra.assessed_by AS AssessedById, au.username AS AssessedByUsername, ra.assessed_at AS AssessedAt " +
+        "ra.assessed_by AS AssessedById, au.username AS AssessedByUsername, ra.assessed_at AS AssessedAt, " +
+        "c.scheduled_start AS ScheduledStart, c.scheduled_end AS ScheduledEnd, c.started_at AS StartedAt, c.finished_at AS FinishedAt " +
         "FROM change_requests c JOIN users rq ON rq.id = c.requester_id " +
         "LEFT JOIN users d ON d.id = c.decided_by " +
         "LEFT JOIN change_risk_assessments ra ON ra.change_id = c.id " +
@@ -310,6 +314,129 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         return new ChangeActionResult(ChangeActionOutcome.Ok, change);
     }
 
+    /// <summary>Plans the window of an APPROVED change.</summary>
+    public async Task<ChangeActionResult> ScheduleAsync(
+        CurrentUser user,
+        long id,
+        DateTime startUtc,
+        DateTime endUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var current = await LockAsync(connection, transaction, id, cancellationToken);
+        if (current is null || !(user.IsInAnyRole(SeeAllRoles) || current.RequesterId == user.Id))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.NotFound);
+        }
+
+        if (!user.IsInAnyRole(ImplementRoles))
+        {
+            return new ChangeActionResult(
+                ChangeActionOutcome.Forbidden, Message: "Only analysts and administrators schedule changes.");
+        }
+
+        if (current.Status != "APPROVED")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: "Only an APPROVED change can be scheduled.");
+        }
+
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE change_requests SET status = 'SCHEDULED', scheduled_start = @Start, scheduled_end = @End " +
+                "WHERE id = @Id",
+                new { Start = startUtc, End = endUtc, Id = id },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+        catch (PostgresException exception) when (exception.SqlState == "OC006")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Invalid, Message: exception.MessageText);
+        }
+
+        await auditService.RecordAsync(
+            connection,
+            transaction,
+            new AuditEvent(
+                user.Username,
+                user.Id,
+                "CHANGE_SCHEDULED",
+                "change",
+                id.ToString(),
+                Details: new { start = startUtc, end = endUtc }),
+            cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+        return await ReadBackAsync(user, id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts, completes, fails or cancels a change. The database refuses paths that are not allowed.
+    /// The requester may only cancel.
+    /// </summary>
+    public async Task<ChangeActionResult> TransitionAsync(
+        CurrentUser user,
+        long id,
+        string status,
+        string? comment,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var current = await LockAsync(connection, transaction, id, cancellationToken);
+        if (current is null || !(user.IsInAnyRole(SeeAllRoles) || current.RequesterId == user.Id))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.NotFound);
+        }
+
+        var ownCancel = status == "CANCELLED" && current.RequesterId == user.Id && CanRequest(user);
+        if (!ownCancel && !user.IsInAnyRole(ImplementRoles))
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Forbidden, Message: "You cannot do this to the change.");
+        }
+
+        // Without this, asking for the current status would succeed and be audited twice.
+        if (current.Status == status)
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: $"The change is already {status}.");
+        }
+
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE change_requests SET status = @Status WHERE id = @Id",
+                new { Status = status, Id = id },
+                transaction,
+                cancellationToken: cancellationToken));
+        }
+        catch (PostgresException exception) when (exception.SqlState is "OC001" or "OC002")
+        {
+            return new ChangeActionResult(ChangeActionOutcome.Conflict, Message: exception.MessageText);
+        }
+
+        await auditService.RecordAsync(
+            connection,
+            transaction,
+            new AuditEvent(
+                user.Username,
+                user.Id,
+                "CHANGE_STATUS_CHANGED",
+                "change",
+                id.ToString(),
+                comment,
+                new { from = current.Status, to = status }),
+            cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+        return await ReadBackAsync(user, id, cancellationToken);
+    }
+
+    private static DateTime? AsUtc(DateTime? value) =>
+        value is null ? null : DateTime.SpecifyKind(value.Value, DateTimeKind.Utc);
+
     private static ChangeResponse ToResponse(ChangeRow row)
     {
         return new ChangeResponse(
@@ -330,7 +457,11 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
                     row.RiskScore.GetValueOrDefault(),
                     row.RiskLevel ?? string.Empty,
                     new ChangeUserRef(row.AssessedById.Value, row.AssessedByUsername ?? string.Empty),
-                    DateTime.SpecifyKind(row.AssessedAt.GetValueOrDefault(), DateTimeKind.Utc)));
+                    DateTime.SpecifyKind(row.AssessedAt.GetValueOrDefault(), DateTimeKind.Utc)),
+            AsUtc(row.ScheduledStart),
+            AsUtc(row.ScheduledEnd),
+            AsUtc(row.StartedAt),
+            AsUtc(row.FinishedAt));
     }
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
@@ -404,5 +535,13 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         public string? AssessedByUsername { get; set; }
 
         public DateTime? AssessedAt { get; set; }
+
+        public DateTime? ScheduledStart { get; set; }
+
+        public DateTime? ScheduledEnd { get; set; }
+
+        public DateTime? StartedAt { get; set; }
+
+        public DateTime? FinishedAt { get; set; }
     }
 }

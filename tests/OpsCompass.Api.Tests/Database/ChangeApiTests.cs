@@ -207,6 +207,48 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
         Assert.Equal(HttpStatusCode.BadRequest, reject.StatusCode);
     }
 
+    [IntegrationFact]
+    public async Task ApprovedChange_IsScheduledImplementedAndCompleted()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var analyst = await ClientAsync("analyst.demo");
+        using var approver = await ClientAsync("approver.demo");
+        var change = await SubmittedAsync(requester);
+        using var approved = await DecideAsync(approver, change.Id, "APPROVED");
+        var window = new { start = DateTimeOffset.UtcNow.AddDays(1), end = DateTimeOffset.UtcNow.AddDays(1).AddHours(2) };
+
+        using var forbidden = await requester.PostAsJsonAsync($"/changes/{change.Id}/schedule", window);
+        using var scheduled = await analyst.PostAsJsonAsync($"/changes/{change.Id}/schedule", window);
+        using var started = await TransitionAsync(analyst, change.Id, "IMPLEMENTING");
+        using var completed = await TransitionAsync(analyst, change.Id, "COMPLETED");
+        var after = await completed.Content.ReadFromJsonAsync<ChangeBody>();
+        using var late = await TransitionAsync(analyst, change.Id, "CANCELLED");
+
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, scheduled.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, started.StatusCode);
+        Assert.Equal("COMPLETED", after!.Status);
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+    }
+
+    [IntegrationFact]
+    public async Task Requester_CanOnlyCancelTheirOwnChange_AndMustSayWhy()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        var change = await CreateAsync(requester);
+
+        using var start = await TransitionAsync(requester, change.Id, "IMPLEMENTING");
+        using var silent = await requester.PostAsJsonAsync($"/changes/{change.Id}/transitions", new { status = "CANCELLED" });
+        using var cancelled = await TransitionAsync(requester, change.Id, "CANCELLED");
+
+        Assert.Equal(HttpStatusCode.Forbidden, start.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, silent.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, cancelled.StatusCode);
+    }
+
+    private static Task<HttpResponseMessage> TransitionAsync(HttpClient client, long id, string status) =>
+        client.PostAsJsonAsync($"/changes/{id}/transitions", new { status, comment = "Recorded by a test" });
+
     private static Task<HttpResponseMessage> DecideAsync(HttpClient client, long id, string decision) =>
         client.PostAsJsonAsync($"/changes/{id}/decision", new { decision, comment = "Reviewed by the CAB" });
 

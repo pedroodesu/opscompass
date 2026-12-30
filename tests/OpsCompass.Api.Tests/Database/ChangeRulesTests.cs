@@ -12,14 +12,16 @@ public class ChangeRulesTests
         await using var database = await ChangeInPendingApprovalAsync();
 
         await ExecuteAsync(database, $"UPDATE change_requests SET status = 'APPROVED', decided_by = {User("apr.user")}");
-        foreach (var status in new[] { "SCHEDULED", "IMPLEMENTING", "COMPLETED" })
+        await ExecuteAsync(database, ScheduleSql("1 day"));
+        foreach (var status in new[] { "IMPLEMENTING", "COMPLETED" })
         {
             await ExecuteAsync(database, $"UPDATE change_requests SET status = '{status}'");
         }
 
         var count = await TestDatabase.ScalarLongAsync(
             database.ConnectionString,
-            "SELECT count(*) FROM change_requests WHERE status = 'COMPLETED' AND decided_at IS NOT NULL");
+            "SELECT count(*) FROM change_requests WHERE status = 'COMPLETED' AND decided_at IS NOT NULL " +
+            "AND started_at IS NOT NULL AND finished_at IS NOT NULL");
         Assert.Equal(1L, count);
     }
 
@@ -150,6 +152,50 @@ public class ChangeRulesTests
             database, $"UPDATE change_requests SET status = 'APPROVED', decided_by = {User(username)}");
 
         Assert.Equal("OC005", error.SqlState);
+    }
+
+    [IntegrationFact]
+    public async Task Schedule_InThePast_IsRejected()
+    {
+        await using var database = await ApprovedChangeAsync();
+
+        var error = await RejectedAsync(database, ScheduleSql("-1 day"));
+
+        Assert.Equal("OC006", error.SqlState);
+    }
+
+    [IntegrationFact]
+    public async Task Schedule_WithoutAWindow_IsRejected()
+    {
+        await using var database = await ApprovedChangeAsync();
+
+        var error = await RejectedAsync(database, "UPDATE change_requests SET status = 'SCHEDULED'");
+
+        Assert.Equal("ck_changes_window_required", error.ConstraintName);
+    }
+
+    [IntegrationTheory]
+    [InlineData("UPDATE change_requests SET scheduled_start = scheduled_start + interval '1 hour'")]
+    [InlineData("UPDATE change_requests SET started_at = now()")]
+    public async Task WindowAndImplementationTimes_CannotBeRewritten(string sql)
+    {
+        await using var database = await ApprovedChangeAsync();
+        await ExecuteAsync(database, ScheduleSql("1 day"));
+
+        var error = await RejectedAsync(database, sql);
+
+        Assert.Equal("OC003", error.SqlState);
+    }
+
+    private static string ScheduleSql(string fromNow) =>
+        "UPDATE change_requests SET status = 'SCHEDULED', " +
+        $"scheduled_start = now() + interval '{fromNow}', scheduled_end = now() + interval '{fromNow}' + interval '1 hour'";
+
+    private static async Task<TempDatabase> ApprovedChangeAsync()
+    {
+        var database = await ChangeInPendingApprovalAsync();
+        await ExecuteAsync(database, $"UPDATE change_requests SET status = 'APPROVED', decided_by = {User("apr.user")}");
+        return database;
     }
 
     private static string Answers(params string[] yes)

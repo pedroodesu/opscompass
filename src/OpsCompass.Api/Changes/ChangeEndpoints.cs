@@ -19,6 +19,8 @@ public static class ChangeEndpoints
         group.MapPut("/{id:long}/risk", AssessRiskAsync);
         group.MapPost("/{id:long}/submit", SubmitAsync);
         group.MapPost("/{id:long}/decision", DecideAsync);
+        group.MapPost("/{id:long}/schedule", ScheduleAsync);
+        group.MapPost("/{id:long}/transitions", TransitionAsync);
         return app;
     }
 
@@ -93,6 +95,68 @@ public static class ChangeEndpoints
             CurrentUser.From(principal), id, decision!, string.IsNullOrEmpty(comment) ? null : comment, cancellationToken);
         return ToHttp(result);
     }
+
+    private static async Task<IResult> ScheduleAsync(
+        long id,
+        ScheduleChangeRequest request,
+        ClaimsPrincipal principal,
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        if (request.Start is null || request.End is null || request.End <= request.Start)
+        {
+            return InvalidWindow("Send start and end (ISO 8601 with offset), with end after start.");
+        }
+
+        var result = await changeService.ScheduleAsync(
+            CurrentUser.From(principal),
+            id,
+            request.Start.Value.UtcDateTime,
+            request.End.Value.UtcDateTime,
+            cancellationToken);
+
+        return result.Outcome == ChangeActionOutcome.Invalid
+            ? InvalidWindow(result.Message ?? "Invalid window.")
+            : ToHttp(result);
+    }
+
+    private static async Task<IResult> TransitionAsync(
+        long id,
+        ChangeTransitionRequest request,
+        ClaimsPrincipal principal,
+        ChangeService changeService,
+        CancellationToken cancellationToken)
+    {
+        var status = request.Status?.Trim().ToUpperInvariant();
+        var comment = request.Comment?.Trim();
+        var errors = new Dictionary<string, string[]>();
+
+        if (status is not ("IMPLEMENTING" or "COMPLETED" or "FAILED" or "CANCELLED"))
+        {
+            errors["status"] = ["The status must be IMPLEMENTING, COMPLETED, FAILED or CANCELLED."];
+        }
+
+        if (status is "FAILED" or "CANCELLED" && string.IsNullOrEmpty(comment))
+        {
+            errors["comment"] = ["A comment is required to fail or cancel a change."];
+        }
+
+        if (comment is { Length: > MaxCommentLength })
+        {
+            errors["comment"] = [$"The comment can have at most {MaxCommentLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        return ToHttp(await changeService.TransitionAsync(
+            CurrentUser.From(principal), id, status!, string.IsNullOrEmpty(comment) ? null : comment, cancellationToken));
+    }
+
+    private static IResult InvalidWindow(string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]> { ["window"] = [message] });
 
     private static IResult ToHttp(ChangeActionResult result)
     {
