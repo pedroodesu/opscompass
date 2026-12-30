@@ -18,7 +18,11 @@ public sealed record ChangeResponse(
     DateTime? DecidedAtUtc,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
-    RiskResponse? Risk);
+    RiskResponse? Risk,
+    DateTime? ScheduledStartUtc,
+    DateTime? ScheduledEndUtc,
+    DateTime? StartedAtUtc,
+    DateTime? FinishedAtUtc);
 
 /// <summary>Score (0 to 100) and level (LOW, MEDIUM, HIGH), both computed by the database.</summary>
 public sealed record RiskResponse(int Score, string Level, ChangeUserRef AssessedBy, DateTime AssessedAtUtc);
@@ -28,6 +32,10 @@ public sealed record RiskQuestion(string Code, string Prompt, int Weight);
 public sealed record AssessRiskRequest(Dictionary<string, bool>? Answers);
 
 public sealed record DecideChangeRequest(string? Decision, string? Comment);
+
+public sealed record ScheduleChangeRequest(DateTimeOffset? Start, DateTimeOffset? End);
+
+public sealed record ChangeTransitionRequest(string? Status, string? Comment);
 
 public enum ChangeActionOutcome
 {
