@@ -29,6 +29,7 @@ public class MigrationTests
         Assert.Contains(first, name => name.EndsWith("0006_add_change_risk_assessment.sql", StringComparison.Ordinal));
         Assert.Contains(first, name => name.EndsWith("0007_require_cab_approver.sql", StringComparison.Ordinal));
         Assert.Contains(first, name => name.EndsWith("0008_add_change_schedule.sql", StringComparison.Ordinal));
+        Assert.Contains(first, name => name.EndsWith("0009_add_operational_indicators.sql", StringComparison.Ordinal));
         Assert.Empty(second);
     }
 
