@@ -300,3 +300,12 @@ jobs:
             exit 1
           fi
           echo "OK: the approved change was scheduled, implemented and completed"
+          indicators_status=$(curl -s -o indicators.json -w "%{http_code}" -H "Authorization: Bearer $token" $base/indicators || true)
+          echo "HTTP status from GET /indicators: $indicators_status"
+          if [ "$indicators_status" != "200" ] || ! grep -q '"changeSuccessPct":100' indicators.json; then
+            echo "ERROR: unexpected result in the indicators smoke test. Body: $(cat indicators.json 2>/dev/null || true)"
+            echo "API log:"
+            cat api-db.log
+            exit 1
+          fi
+          echo "OK: the indicators show the completed change"
