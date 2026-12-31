@@ -7,6 +7,7 @@ using OpsCompass.Api.Auth;
 using OpsCompass.Api.Changes;
 using OpsCompass.Api.Database;
 using OpsCompass.Api.Incidents;
+using OpsCompass.Api.Indicators;
 using OpsCompass.Api.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -30,6 +31,7 @@ builder.Services.AddSingleton<UserAuthenticator>();
 builder.Services.AddSingleton<AuditService>();
 builder.Services.AddSingleton<IncidentService>();
 builder.Services.AddSingleton<ChangeService>();
+builder.Services.AddSingleton<IndicatorService>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
@@ -104,6 +106,7 @@ app.MapAuthEndpoints();
 app.MapAuditEndpoints();
 app.MapIncidentEndpoints();
 app.MapChangeEndpoints();
+app.MapIndicatorEndpoints();
 
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
