@@ -6,8 +6,8 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 13. Incidents have an SLA kept by the database. Changes go from
-> draft to implementation: risk assessment, CAB approval (never by the requester), scheduling and closing.
+> **Status:** early development. Phase 1, step 14. Incidents have an SLA kept by the database, changes go from
+> draft to implementation with CAB approval, and operational indicators are available through the API.
 
 ## Stack
 
@@ -38,12 +38,15 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       │   ├── DatabaseHealthCheck.cs
 │       │   └── DemoUserSeeder.cs   # Creates one demo user per role (development only)
 │       ├── Changes/
-│       │   ├── ChangeService.cs    # Creates and reads change requests (audited)
-│       │   ├── ChangeEndpoints.cs  # POST /changes, GET /changes, GET /changes/{id}
+│       │   ├── ChangeService.cs    # Change lifecycle: risk, approval, schedule (audited)
+│       │   ├── ChangeEndpoints.cs  # The /changes routes
 │       │   └── ChangeModels.cs     # Request/response types, change types and statuses
+│       ├── Indicators/
+│       │   ├── IndicatorService.cs    # Reads the indicators calculated by the database
+│       │   └── IndicatorEndpoints.cs  # GET /indicators
 │       ├── Incidents/
-│       │   ├── IncidentService.cs  # Creates and reads incidents (audit event in the same transaction)
-│       │   ├── IncidentEndpoints.cs# POST /incidents, GET /incidents, GET /incidents/{id}
+│       │   ├── IncidentService.cs  # Opens, assigns and moves incidents (audited)
+│       │   ├── IncidentEndpoints.cs# The /incidents routes
 │       │   └── IncidentModels.cs   # Request/response types, impact and urgency names
 │       ├── Auth/
 │       │   ├── AuthEndpoints.cs    # POST /auth/login and GET /auth/me
@@ -51,7 +54,8 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       ├── Security/
 │       │   ├── PasswordHasher.cs   # Argon2id hashing and verification
 │       │   ├── TokenService.cs     # Issues signed JWTs
-│       │   └── JwtOptions.cs       # JWT settings (the signing key is a secret)
+│       │   ├── JwtOptions.cs       # JWT settings (the signing key is a secret)
+│       │   └── CurrentUser.cs      # The caller and roles, read from the token
 │       ├── Program.cs
 │       └── appsettings*.json
 ├── tests/
@@ -167,6 +171,7 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | POST | `/changes/{id}/decision` | Body: `decision` (`APPROVED` or `REJECTED`), `comment` (required to reject). Only approvers, never on their own change | `200`; `400`; `403`; `404`; `409` if it is not `PENDING_APPROVAL` |
 | POST | `/changes/{id}/schedule` | Body: `start` and `end` (ISO 8601 with offset), start in the future. Analysts and administrators | `200`; `400`; `403`; `404`; `409` if it is not `APPROVED` |
 | POST | `/changes/{id}/transitions` | Body: `status` (`IMPLEMENTING`, `COMPLETED`, `FAILED` or `CANCELLED`), `comment` (required to fail or cancel). Analysts and administrators; the requester may cancel | `200`; `400`; `403`; `404`; `409` if the status path is not allowed |
+| GET | `/indicators` | Totals for a period. Optional `from` and `to` (ISO 8601 with offset), default the last 30 days. Not for requesters | `200`; `400`; `401`; `403` |
 | GET | `/audit` | Audit trail, newest first. Optional `?limit=` (1 to 200, default 50). Only roles `AUDITOR` and `ADMINISTRATOR` | `200` with the events; `401` without a token; `403` for other roles |
 | POST | `/auth/login` | Body `{"username": "...", "password": "..."}`. Returns a JWT | `200` with `accessToken`, `tokenType`, `expiresAtUtc`; `400` if a field is missing; `401` if the credentials are wrong |
 | GET | `/auth/me` | Requires `Authorization: Bearer <token>`. Shows who is calling | `200` with `id`, `username`, `fullName`, `roles`; `401` without a valid token |
@@ -190,6 +195,7 @@ database and on an existing one: only new scripts run, each inside its own trans
 | `0006_add_change_risk_assessment.sql` | `risk_questions`, `change_risk_assessments`, the score trigger and the assessment requirement |
 | `0007_require_cab_approver.sql` | Only an active approver can approve or reject |
 | `0008_add_change_schedule.sql` | Planned window and implementation times |
+| `0009_add_operational_indicators.sql` | `operational_indicators` function |
 
 Rules enforced by the database itself (not only by the application):
 
@@ -345,6 +351,13 @@ An `APPROVED` change gets a planned window (`SCHEDULED`), is started (`IMPLEMENT
 `finished_at` itself. It does not require the implementation to start inside the window. Scheduling writes
 `CHANGE_SCHEDULED`; the other steps write `CHANGE_STATUS_CHANGED` with the comment as the reason.
 
+## Indicators
+
+`GET /indicators` returns, for incidents and changes **opened in the period**: incidents opened and resolved, how
+many were resolved within the SLA (`slaCompliancePct`), open incidents already breached, and changes opened,
+completed, failed and rejected (`changeSuccessPct` = completed / (completed + failed)). A percentage is `null`
+when there is nothing to measure.
+
 ## Audit trail
 
 Every event answers four questions: **who** (`actor_username`, plus `actor_id` when the actor is a known user),
@@ -439,7 +452,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Changes: risk assessment
   - [x] Changes: CAB approval
   - [x] Changes: scheduling and implementation
-  - [ ] Indicators
+  - [x] Indicators
 - **Phase 2:** React web interface on top of the API
 - **Phase 3:** Go agent feeding the CMDB
 
