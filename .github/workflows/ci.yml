@@ -309,3 +309,10 @@ jobs:
             exit 1
           fi
           echo "OK: the indicators show the completed change"
+          auditor_incident=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $auditor_token" -H "Content-Type: application/json" -d '{"title":"Not allowed","description":"Auditors only read","impact":"LOW","urgency":"LOW"}' $base/incidents || true)
+          echo "HTTP status from POST /incidents (auditor): $auditor_incident"
+          if [ "$auditor_incident" != "403" ]; then
+            echo "ERROR: an auditor must not open incidents"
+            exit 1
+          fi
+          echo "OK: the auditor cannot open incidents"
