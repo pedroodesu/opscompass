@@ -6,8 +6,8 @@
 OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focused on
 **governance**: audit trail, segregation of duties, SLA tracking and approvals.
 
-> **Status:** early development. Phase 1, step 14. Incidents have an SLA kept by the database, changes go from
-> draft to implementation with CAB approval, and operational indicators are available through the API.
+> **Status:** early development. Phase 1 is feature complete: incidents with SLA, changes with CAB approval,
+> audit trail, indicators and role-based authorization. The web interface (phase 2) comes next.
 
 ## Stack
 
@@ -55,7 +55,8 @@ OpsCompass is an IT Service Management (ITSM) platform based on **ITIL 4**, focu
 │       │   ├── PasswordHasher.cs   # Argon2id hashing and verification
 │       │   ├── TokenService.cs     # Issues signed JWTs
 │       │   ├── JwtOptions.cs       # JWT settings (the signing key is a secret)
-│       │   └── CurrentUser.cs      # The caller and roles, read from the token
+│       │   ├── CurrentUser.cs      # The caller and roles, read from the token
+│       │   └── Policies.cs         # Roles allowed on each protected action
 │       ├── Program.cs
 │       └── appsettings*.json
 ├── tests/
@@ -157,7 +158,7 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 |--------|------|-------------|----------|
 | GET | `/health` | Liveness: the process is up (does not touch the database) | `200` with body `Healthy` |
 | GET | `/health/ready` | Readiness: the API can reach PostgreSQL | `200` `Healthy`, or `503` `Unhealthy` |
-| POST | `/incidents` | Opens an incident. Body: `title` (3 to 200 characters), `description` (up to 5000), `impact` and `urgency` (`HIGH`, `MEDIUM` or `LOW`). The caller becomes the requester | `201` with the incident and a `Location` header; `400` with the invalid fields; `401` without a token |
+| POST | `/incidents` | Opens an incident. Body: `title` (3 to 200 characters), `description` (up to 5000), `impact` and `urgency` (`HIGH`, `MEDIUM` or `LOW`). The caller becomes the requester | `201` with the incident and a `Location` header; `400` with the invalid fields; `401` without a token; `403` for auditors |
 | GET | `/incidents` | Lists incidents, newest first. Optional `?status=`, `?sla=` (an SLA state, to find incidents `AT_RISK` or `BREACHED`) and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status or SLA state |
 | GET | `/incidents/{id}` | Shows one incident | `200`; `404` if it does not exist **or you may not see it** |
 | POST | `/incidents/{id}/assign` | Assigns the incident. Body: `assigneeUsername` (an active analyst or administrator), optional `reason`. Only analysts and administrators | `200` with the incident; `400` for an invalid assignee; `403`; `404`; `409` if the incident is closed |
@@ -390,6 +391,19 @@ connect with a role that does not own the table; that hardening is planned.
   (created by `scripts/setup-local-db.ps1`) or in the environment variable `Jwt__SigningKey`, and the API refuses to
   start without it. It is never committed.
 
+## Authorization
+
+| Action | Requester | Analyst | Approver | Administrator | Auditor |
+|--------|:---:|:---:|:---:|:---:|:---:|
+| Open incidents and changes | yes | yes | yes | yes | no |
+| Assign incidents, schedule changes | no | yes | no | yes | no |
+| Approve or reject changes (not their own) | no | no | yes | no | no |
+| Read indicators | no | yes | yes | yes | yes |
+| Read the audit trail | no | no | no | yes | yes |
+
+The roles come from the token and are checked by named policies (`Security/Policies.cs`). Rules that depend on
+the record, such as "only your own change", are checked by the services and, when critical, by the database.
+
 ## Business rules
 
 - Incident priority (P1 to P4) comes from an impact x urgency matrix, and the SLA clock pauses in `PENDING`.
@@ -443,7 +457,7 @@ API twice and prints the HTTP status it received from `GET /health` and from `GE
   - [x] Database and migrations (roles and users)
   - [x] Password hashing (Argon2id) and demo users
   - [x] Authentication (JWT login, `/auth/me`)
-  - [ ] Role-based authorization rules (per endpoint)
+  - [x] Role-based authorization rules (per endpoint)
   - [x] Append-only audit trail
   - [x] Incidents: opening and reading (priority matrix, status state machine)
   - [x] Incidents: assigning and changing status through the API

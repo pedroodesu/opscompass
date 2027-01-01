@@ -56,7 +56,7 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy(AuditEndpoints.ReaderPolicy, policy => policy.RequireRole("AUDITOR", "ADMINISTRATOR"));
+    options.AddOpsCompassPolicies();
 });
 
 // Health checks: "/health" is liveness (the process is up), "/health/ready" also checks the database.

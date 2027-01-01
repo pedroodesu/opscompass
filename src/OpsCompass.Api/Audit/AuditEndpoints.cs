@@ -1,16 +1,15 @@
+using OpsCompass.Api.Security;
+
 namespace OpsCompass.Api.Audit;
 
 public static class AuditEndpoints
 {
-    /// <summary>Only auditors and administrators can read the audit trail.</summary>
-    public const string ReaderPolicy = "AuditReader";
-
     private const int DefaultLimit = 50;
     private const int MaxLimit = 200;
 
     public static IEndpointRouteBuilder MapAuditEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/audit", ListAsync).RequireAuthorization(ReaderPolicy);
+        app.MapGet("/audit", ListAsync).RequireAuthorization(Policies.AuditReader);
         return app;
     }
 
