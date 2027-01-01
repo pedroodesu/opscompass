@@ -13,10 +13,10 @@ public static class IncidentEndpoints
     public static IEndpointRouteBuilder MapIncidentEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/incidents").RequireAuthorization();
-        group.MapPost("/", CreateAsync);
+        group.MapPost("/", CreateAsync).RequireAuthorization(Policies.RecordWriter);
         group.MapGet("/", ListAsync);
         group.MapGet("/{id:long}", GetAsync);
-        group.MapPost("/{id:long}/assign", AssignAsync);
+        group.MapPost("/{id:long}/assign", AssignAsync).RequireAuthorization(Policies.IncidentAssigner);
         group.MapPost("/{id:long}/transitions", ChangeStatusAsync);
         return app;
     }

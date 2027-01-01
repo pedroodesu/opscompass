@@ -12,14 +12,14 @@ public static class ChangeEndpoints
     public static IEndpointRouteBuilder MapChangeEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/changes").RequireAuthorization();
-        group.MapPost("/", CreateAsync);
+        group.MapPost("/", CreateAsync).RequireAuthorization(Policies.RecordWriter);
         group.MapGet("/", ListAsync);
         group.MapGet("/{id:long}", GetAsync);
         group.MapGet("/risk-questions", ListRiskQuestionsAsync);
         group.MapPut("/{id:long}/risk", AssessRiskAsync);
         group.MapPost("/{id:long}/submit", SubmitAsync);
-        group.MapPost("/{id:long}/decision", DecideAsync);
-        group.MapPost("/{id:long}/schedule", ScheduleAsync);
+        group.MapPost("/{id:long}/decision", DecideAsync).RequireAuthorization(Policies.ChangeApprover);
+        group.MapPost("/{id:long}/schedule", ScheduleAsync).RequireAuthorization(Policies.ChangeScheduler);
         group.MapPost("/{id:long}/transitions", TransitionAsync);
         return app;
     }
@@ -183,12 +183,6 @@ public static class ChangeEndpoints
         CancellationToken cancellationToken)
     {
         var user = CurrentUser.From(principal);
-        if (!ChangeService.CanRequest(user))
-        {
-            return Results.Problem(
-                statusCode: StatusCodes.Status403Forbidden, title: "Not allowed.", detail: "Your role cannot request changes.");
-        }
-
         var errors = new Dictionary<string, string[]>();
 
         var title = request.Title?.Trim() ?? string.Empty;
