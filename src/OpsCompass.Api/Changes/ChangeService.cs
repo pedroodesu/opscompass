@@ -40,7 +40,9 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         "c.decided_by AS DecidedById, d.username AS DecidedByUsername, c.decided_at AS DecidedAt, " +
         "c.created_at AS CreatedAt, c.updated_at AS UpdatedAt, ra.score AS RiskScore, ra.risk_level AS RiskLevel, " +
         "ra.assessed_by AS AssessedById, au.username AS AssessedByUsername, ra.assessed_at AS AssessedAt, " +
-        "c.scheduled_start AS ScheduledStart, c.scheduled_end AS ScheduledEnd, c.started_at AS StartedAt, c.finished_at AS FinishedAt " +
+        "c.scheduled_start AS ScheduledStart, c.scheduled_end AS ScheduledEnd, c.started_at AS StartedAt, c.finished_at AS FinishedAt, " +
+        "(SELECT a.reason FROM audit_log a WHERE a.entity_type = 'change' AND a.entity_id = c.id::text " +
+        "AND a.action IN ('CHANGE_APPROVED', 'CHANGE_REJECTED') ORDER BY a.id DESC LIMIT 1) AS DecisionComment " +
         "FROM change_requests c JOIN users rq ON rq.id = c.requester_id " +
         "LEFT JOIN users d ON d.id = c.decided_by " +
         "LEFT JOIN change_risk_assessments ra ON ra.change_id = c.id " +
@@ -461,7 +463,8 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
             AsUtc(row.ScheduledStart),
             AsUtc(row.ScheduledEnd),
             AsUtc(row.StartedAt),
-            AsUtc(row.FinishedAt));
+            AsUtc(row.FinishedAt),
+            row.DecisionComment);
     }
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
@@ -543,5 +546,7 @@ public sealed class ChangeService(IConfiguration configuration, AuditService aud
         public DateTime? StartedAt { get; set; }
 
         public DateTime? FinishedAt { get; set; }
+
+        public string? DecisionComment { get; set; }
     }
 }

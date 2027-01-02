@@ -9,7 +9,7 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
 
     public sealed record LoginBody(string AccessToken);
 
-    public sealed record ChangeBody(long Id, string Number, string Type, string Status);
+    public sealed record ChangeBody(long Id, string Number, string Type, string Status, string? DecisionComment);
 
     public sealed record RiskBody(int Score, string Level);
 
@@ -248,6 +248,21 @@ public class ChangeApiTests(SeededApiFixture fixture) : IClassFixture<SeededApiF
 
     private static Task<HttpResponseMessage> TransitionAsync(HttpClient client, long id, string status) =>
         client.PostAsJsonAsync($"/changes/{id}/transitions", new { status, comment = "Recorded by a test" });
+
+    [IntegrationFact]
+    public async Task DecisionComment_IsShownInTheChangeDetails()
+    {
+        using var requester = await ClientAsync("requester.demo");
+        using var approver = await ClientAsync("approver.demo");
+        var change = await SubmittedAsync(requester);
+        var before = await requester.GetFromJsonAsync<ChangeBody>($"/changes/{change.Id}");
+
+        using var decided = await DecideAsync(approver, change.Id, "REJECTED");
+        var after = await requester.GetFromJsonAsync<ChangeBody>($"/changes/{change.Id}");
+
+        Assert.Null(before!.DecisionComment);
+        Assert.Equal("Reviewed by the CAB", after!.DecisionComment);
+    }
 
     private static Task<HttpResponseMessage> DecideAsync(HttpClient client, long id, string decision) =>
         client.PostAsJsonAsync($"/changes/{id}/decision", new { decision, comment = "Reviewed by the CAB" });
