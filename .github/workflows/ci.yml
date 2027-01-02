@@ -277,9 +277,9 @@ jobs:
           echo "HTTP status from POST /changes/$change_id/decision (requester): $self_status"
           curl -s -o approver-login.json -H "Content-Type: application/json" -d '{"username":"approver.demo","password":"OpsCompass#Demo1"}' $base/auth/login || true
           approver_token=$(python3 -c 'import json; print(json.load(open("approver-login.json")).get("accessToken", ""))' 2>/dev/null || true)
-          approve_status=$(curl -s -o approved.json -w "%{http_code}" -H "Authorization: Bearer $approver_token" -H "Content-Type: application/json" -d '{"decision":"APPROVED"}' $base/changes/$change_id/decision || true)
+          approve_status=$(curl -s -o approved.json -w "%{http_code}" -H "Authorization: Bearer $approver_token" -H "Content-Type: application/json" -d '{"decision":"APPROVED","comment":"Approved by the CI smoke test"}' $base/changes/$change_id/decision || true)
           echo "HTTP status from POST /changes/$change_id/decision (approver): $approve_status"
-          if [ "$submit_status" != "200" ] || [ "$self_status" != "403" ] || [ "$approve_status" != "200" ] || ! grep -q '"status":"APPROVED"' approved.json; then
+          if [ "$submit_status" != "200" ] || [ "$self_status" != "403" ] || [ "$approve_status" != "200" ] || ! grep -q '"status":"APPROVED"' approved.json || ! grep -q "Approved by the CI smoke test" approved.json; then
             echo "ERROR: unexpected result in the CAB smoke test. Body: $(cat approved.json 2>/dev/null || true)"
             echo "API log:"
             cat api-db.log
