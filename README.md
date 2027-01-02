@@ -165,7 +165,7 @@ Not available yet. A Docker setup will be added in a later step and verified by 
 | POST | `/incidents/{id}/transitions` | Moves the incident to another status. Body: `toStatus`, plus `reason` (required for `PENDING` and `REOPENED`) or `resolution` (required for `RESOLVED`) | `200` with the incident; `400` for missing fields; `403`; `404`; `409` if the status machine refuses the change |
 | POST | `/changes` | Opens a change request in `DRAFT`. Body: `title` (3 to 200 characters), `description` (1 to 5000), `type` (`STANDARD`, `NORMAL` or `EMERGENCY`). Auditors cannot | `201` with the change; `400`; `401`; `403` |
 | GET | `/changes` | Lists changes, newest first. Optional `?status=`, `?type=` and `?limit=` (1 to 200, default 50) | `200`; `400` for an unknown status or type |
-| GET | `/changes/{id}` | Shows one change | `200`; `404` if it does not exist **or you may not see it** |
+| GET | `/changes/{id}` | Shows one change, including `decisionComment` once the CAB has decided | `200`; `404` if it does not exist **or you may not see it** |
 | GET | `/changes/risk-questions` | The questionnaire, with the weight of each question | `200`; `401` |
 | PUT | `/changes/{id}/risk` | Saves or replaces the risk answers of a `DRAFT` change. Body: `answers`, an object with every question code set to `true` or `false`. The requester, analysts and administrators | `200` with the change and its `risk`; `400`; `403`; `404`; `409` if it is no longer `DRAFT` |
 | POST | `/changes/{id}/submit` | Sends a `DRAFT` change to the CAB. The requester, analysts and administrators | `200`; `403`; `404`; `409` if it is not `DRAFT` or has no risk assessment |
