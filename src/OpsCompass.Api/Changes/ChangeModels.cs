@@ -22,7 +22,8 @@ public sealed record ChangeResponse(
     DateTime? ScheduledStartUtc,
     DateTime? ScheduledEndUtc,
     DateTime? StartedAtUtc,
-    DateTime? FinishedAtUtc);
+    DateTime? FinishedAtUtc,
+    string? DecisionComment);
 
 /// <summary>Score (0 to 100) and level (LOW, MEDIUM, HIGH), both computed by the database.</summary>
 public sealed record RiskResponse(int Score, string Level, ChangeUserRef AssessedBy, DateTime AssessedAtUtc);
